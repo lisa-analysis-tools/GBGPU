@@ -783,15 +783,17 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         if window_type == 1:  # Tukey
             alpha = window_alpha
             w = self.xp.zeros(N)
-            r = (2.0 * i) / (alpha * (N - 1))
-            l1 = int(self.xp.rint((alpha * (N - 1)) / 2.0))
-            l2 = int(self.xp.rint((N - 1) * (1.0 - alpha / 2.0)))
-            
-            mask1 = i < l1
+            # Periodic Tukey W(i / N) (scipy.signal.windows.tukey(N, alpha, sym=False)): the
+            # slow envelope is sampled at t_i = i T / N, so this is the time-domain data
+            # window on that grid. The symmetric W(i / (N-1)) would compress it by (N-1)/N.
+            r = (2.0 * i) / (alpha * N)
+            taper = alpha * N / 2.0
+
+            mask1 = i < taper
             w = self.xp.where(mask1, 0.5 * (1.0 + self.xp.cos(np.pi * (r - 1.0))), w)
-            mask2 = (i >= l1) & (i < l2)
+            mask2 = (i >= taper) & (i <= N - taper)
             w = self.xp.where(mask2, 1.0, w)
-            mask3 = i >= l2
+            mask3 = i > N - taper
             w = self.xp.where(mask3, 0.5 * (1.0 + self.xp.cos(np.pi * (r - 2.0 / alpha + 1.0))), w)
             return w
 

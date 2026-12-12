@@ -163,13 +163,15 @@ __inline__ double get_window_val(int i, int N, int window_type, double alpha)
     
     if (window_type == 1) // Tukey
     {
-        double r = (2.0 * i) / (alpha * (N - 1));
-        double l1 = rint((alpha * (N - 1)) / 2.0);
-        double l2 = rint((N - 1) * (1.0 - alpha / 2.0));
-        
-        if (i < l1) {
+        // Periodic Tukey W(i / N) (scipy.signal.windows.tukey(N, alpha, sym=False)): the
+        // slow envelope is sampled at t_i = i T / N, so this is the time-domain data
+        // window on that grid. The symmetric W(i / (N-1)) would compress it by (N-1)/N.
+        double r = (2.0 * i) / (alpha * N);
+        double taper = alpha * N / 2.0;
+
+        if (i < taper) {
             return 0.5 * (1.0 + cos(M_PI * (r - 1.0)));
-        } else if (i < l2) {
+        } else if (i <= N - taper) {
             return 1.0;
         } else {
             return 0.5 * (1.0 + cos(M_PI * (r - 2.0 / alpha + 1.0)));
