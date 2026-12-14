@@ -15,6 +15,8 @@
 #   * GB-specific code     -> GBGPU
 #   * SOBBH-specific code  -> BBHx
 #   * Shared GB <-> SOBBH  -> LISAanalysistools (lisatools)
+import bisect
+import math
 import warnings
 from contextlib import nullcontext
 from copy import deepcopy
@@ -1025,6 +1027,14 @@ class STFTGBComputations(_GBGradEpsMixin, FastLISAResponseParallelModule):
     carries every light travel time to first order across a segment; ``False`` holds them
     constant. It computes the XYZ channels only, needs the 1st or 2nd generation combinations of 
     ``TDIConfig``, and does not read ``T``, ``window_factor``, ``freq_from_tdi_phase``, ``use_midpoint`` or the Fisher's ``astro_track``.
+    ``time_node_degree`` (DFFR only) switches on the time nodes (LAT's ``lat_dffr_chebyshev_nodes.hh``):
+    ``get_ll_stft``, ``fill_global_stft``, ``get_fstat_terms_stft`` and the analytic ``information_matrix``
+    interpolate the windowed transforms of DFFR in time between the Chebyshev node segments of panels of at most
+    ``time_node_panel_days``. ``None`` (the default) keeps the direct response; an integer is the degree of the
+    interpolant; ``"auto"`` gives each source the calibrated layout of the f0 class of its card
+    (``_TIME_NODE_AUTO``) below ``time_node_f0_limit`` and the direct response from that f0 on (``None``, the
+    default, is 10 mHz; ``math.inf`` lifts it). Those methods take ``time_nodes=False`` to run the direct response
+    for one call.
     Usage and limits: ``docs/response/dffr/README.md`` in lisa-analysis-tools.
     """
 
@@ -1039,17 +1049,37 @@ class STFTGBComputations(_GBGradEpsMixin, FastLISAResponseParallelModule):
     # * to 1.32 times from 1000 (2026-10-21); a choice by batch size would need the SM count at
     # * launch. The CPU uses one row.
     _DFFR_FISHER_ROWS_PER_PASS = 4
+    # * Segment rows per pass of the analytic DFFR Fisher matrix on the GPU, 16 or 32; the CPU uses one row.
+    _DFFR_ANALYTIC_ROWS_PER_PASS = 32
+    # * Rows per pass of the analytic Fisher matrix with time nodes: a panel's node sums fit in shared memory next to
+    # * the tables of 16 rows, which keeps two blocks per SM at degree 8 and 12 side bins.
+    _DFFR_ANALYTIC_NODE_ROWS_PER_PASS = 16
+    #: Device memory that the derivative tables of one analytic DFFR Fisher call may take [bytes]; a larger batch runs
+    #: in chunks. The buffer is taken per call and released when the call returns, never cached.
+    # * Sized so that two years of data run in a few chunks: fewer, larger chunks cost less time, and a call takes no
+    # * more than its batch needs.
+    # ! The GB move computes its Fisher matrices while its band buffers hold the card, so the tables come out of the
+    # ! headroom those buffers leave (gbbands STFT_BATCH_HEADROOM_BYTES, 8 GiB): raise both together.
+    _DFFR_ANALYTIC_TABLE_BYTES = 4 * 2**30
+    # * The guard of a launch lives in the last bytes of the table buffer: DFFR_ANALYTIC_GUARD_BYTES of LAT's
+    # * lat_dffr_analytic_fisher.hh, in float64 values.
+    _DFFR_ANALYTIC_GUARD_VALUES = 2
 
     def __init__(self, stft_comps, T, t_ref=0.0, orbits=None, tdi_config=None,
                  force_backend=None, n_side_bins=12, window_factor=1.0,
                  freq_from_tdi_phase=True, window_alpha=None, use_midpoint=None,
-                 linear_envelope=True, response="dffr", first_order_delays=True):
+                 linear_envelope=True, response="dffr", first_order_delays=True, time_node_degree=None,
+                 time_node_panel_days=96.0, time_node_f0_limit=None):
         super().__init__(force_backend=force_backend)
         if response not in STFT_RESPONSES:
             raise ValueError(f"response must be one of {STFT_RESPONSES}, got {response!r}.")
         # * Set before the tdi_config setter below, which checks the TDI generation for DFFR.
         self.response = response
         self.first_order_delays = bool(first_order_delays)
+        self.time_node_degree, self.time_node_panel_days = self._check_time_node_settings(
+            time_node_degree, time_node_panel_days)
+        self.time_node_f0_limit = self._check_time_node_f0_limit(time_node_f0_limit)
+        self._time_node_occupancy_checked = {}  # layouts whose block fit was checked
         if response == "dffr":
             # ? A bound group is checked here to fail early; the kernels check every call.
             tdi_type = getattr(stft_comps, "tdi_type", None)
@@ -1085,7 +1115,8 @@ class STFTGBComputations(_GBGradEpsMixin, FastLISAResponseParallelModule):
             freq_from_tdi_phase=freq_from_tdi_phase,
             window_alpha=window_alpha, use_midpoint=use_midpoint,
             linear_envelope=linear_envelope, response=response,
-            first_order_delays=first_order_delays,
+            first_order_delays=first_order_delays, time_node_degree=time_node_degree,
+            time_node_panel_days=time_node_panel_days, time_node_f0_limit=time_node_f0_limit,
         )
 
         self.stft_comps = stft_comps
@@ -1221,6 +1252,190 @@ class STFTGBComputations(_GBGradEpsMixin, FastLISAResponseParallelModule):
         return (self.t_ref, side_bins, self._tdi_generation,
                 bool(linear_envelope), self.first_order_delays)
 
+    #: Tolerance of the panel estimate of the time nodes: a panel takes its nodes only where the leading Chebyshev
+    #: coefficient of its channels stays below this fraction of their largest value at the nodes.
+    _TIME_NODE_TOLERANCE = 1.0e-6
+    #: Bins added on each side of the union of the bands of a panel's node segments.
+    _TIME_NODE_GUARD_BINS = 1
+    # * The layouts of time_node_degree="auto" per card: (upper f0 bound [Hz], degree, longest panel [days]) per f0
+    # * class. Per class the layout of least time that keeps its panels on the nodes, with one ladder step of margin at
+    # * each bound. Degree 9 and more costs a block per SM on an A100 (164 kB of shared memory per SM), not on an H100
+    # * (228 kB).
+    _TIME_NODE_AUTO = {
+        "a100": ((10.0e-3, 8, 128.0), (25.0e-3, 8, 96.0), (math.inf, 8, 64.0)),
+        "h100": ((10.0e-3, 10, 192.0), (25.0e-3, 8, 96.0), (math.inf, 12, 128.0)),
+    }
+    #: Standard f0 [Hz] from which a source of "auto" takes the direct response (``time_node_f0_limit``).
+    # ! Temporary: above 10 mHz the classes were calibrated on slow chirps and at 10 000 sources per call. The fast
+    # ! chirps that the GB prior admits there leave their panels, and a call of a few sources then pays the node
+    # ! stage and one launch per class. The classes above the limit stay in the table for a later calibration.
+    _TIME_NODE_AUTO_F0_LIMIT = 10.0e-3
+
+    def _check_time_node_settings(self, degree, panel_days):
+        """The time-node settings of the comp, checked: degree None (off), "auto" or an integer from 1; the kernels
+        check the rest of the layout against the grid at the first call."""
+        if degree is None:
+            return None, float(panel_days)
+        if self.response != "dffr":
+            raise ValueError("time_node_degree needs response='dffr'.")
+        if isinstance(degree, str) and degree == "auto":
+            return degree, float(panel_days)
+        if isinstance(degree, (bool, str)) or not isinstance(degree, (int, np.integer)) or degree < 1:
+            raise ValueError(f"time_node_degree must be None, 'auto' or an integer from 1, got {degree!r}.")
+        if not float(panel_days) > 0.0:
+            raise ValueError(f"time_node_panel_days must be positive, got {panel_days!r}.")
+        return int(degree), float(panel_days)
+
+    def _check_time_node_f0_limit(self, f0_limit):
+        """The f0 limit of the time nodes of "auto" [Hz], checked; None takes the standard."""
+        if f0_limit is None:
+            return float(self._TIME_NODE_AUTO_F0_LIMIT)
+        if isinstance(f0_limit, (bool, str)) or not float(f0_limit) > 0.0:
+            raise ValueError(f"time_node_f0_limit must be a positive frequency in Hz or None, got {f0_limit!r}.")
+        return float(f0_limit)
+
+    def set_time_node_f0_limit(self, f0_limit):
+        """Replace the f0 limit of the time nodes of "auto" [Hz] on this comp, for example by a band edge of a run.
+
+        The recorded constructor arguments take the value too, so a device replica built after the call holds it; a
+        replica built before the call needs its own call.
+        """
+        self.time_node_f0_limit = self._check_time_node_f0_limit(f0_limit)
+        self._ctor_kwargs["time_node_f0_limit"] = self.time_node_f0_limit
+
+    def _time_node_auto_classes(self):
+        """``(upper f0 bound [Hz], layout)`` per class of "auto" on the current card, in increasing f0: the classes of
+        the table below ``time_node_f0_limit``, then layout None (the direct response) from the limit on."""
+        cuda = getattr(self.xp, "cuda", None)
+        major = int(cuda.Device().compute_capability) // 10 if cuda is not None else 8
+        limit = self.time_node_f0_limit
+        classes, lower_bound = [], 0.0
+        for bound, degree, panel_days in self._TIME_NODE_AUTO["h100" if major >= 9 else "a100"]:
+            if lower_bound >= limit:
+                break
+            classes.append((min(bound, limit), (degree, panel_days)))
+            lower_bound = bound
+        if limit < math.inf:
+            classes.append((math.inf, None))
+        return classes
+
+    def _time_node_classes(self, params, time_nodes):
+        """``(layout, rows)`` per class of a call: layout ``(degree, panel_days)``, or None for the direct response;
+        rows None for the whole batch. No entry: the whole batch takes the direct response (``time_nodes=False``, no
+        time nodes on the comp, or every source at or above the limit of "auto"). With ``"auto"`` each source takes
+        the calibrated layout of its f0 (column 1) on the current card, below ``time_node_f0_limit``."""
+        if time_nodes is not None and time_nodes is not False:
+            raise ValueError(f"time_nodes per call is None (the comp's setting) or False (off), got {time_nodes!r}.")
+        if time_nodes is False or self.time_node_degree is None:
+            return []
+        if self.time_node_degree != "auto":
+            return [((self.time_node_degree, self.time_node_panel_days), None)]
+        xp = self.xp
+        classes = self._time_node_auto_classes()
+        bounds = [bound for bound, _ in classes[:-1]]
+        frequencies = xp.asarray(params[:, 1], dtype=xp.float64)
+        if int(frequencies.size) == 0:
+            return []
+        # * Most calls hold one class: two reads decide it, and the batch then runs as it is, without a gather.
+        # ? A NaN among the frequencies fails the comparison and takes the split below, which sorts it last.
+        lowest, highest = float(frequencies.min()), float(frequencies.max())
+        if lowest <= highest:
+            first, last = bisect.bisect_right(bounds, lowest), bisect.bisect_right(bounds, highest)
+            if first == last:
+                layout = classes[first][1]
+                return [] if layout is None else [(layout, None)]
+        class_of_row = xp.searchsorted(xp.asarray(bounds, dtype=xp.float64), frequencies, side="right")
+        groups = []
+        for index, (_, layout) in enumerate(classes):
+            rows = xp.nonzero(class_of_row == index)[0]
+            if int(rows.size) > 0:
+                groups.append((layout, rows))
+        return groups
+
+    def _time_node_layout(self, method):
+        """``(degree, panel_days)`` of a method that runs one layout on the whole batch: the comp's."""
+        if self.time_node_degree is None:
+            raise ValueError(f"{method} needs time nodes on the comp (time_node_degree).")
+        if self.time_node_degree == "auto":
+            raise ValueError(f"{method} takes one layout, not the classes of 'auto'.")
+        return self.time_node_degree, self.time_node_panel_days
+
+    def _time_node_numbers(self, layout):
+        """The four numbers the kernels build a layout from, ``(degree, panel_days, tolerance, guard_bins)``; degree 0
+        runs the direct response."""
+        if layout is None:
+            return (0, 0.0, 0.0, 0)
+        degree, panel_days = layout
+        return (int(degree), float(panel_days), float(self._TIME_NODE_TOLERANCE), int(self._TIME_NODE_GUARD_BINS))
+
+    def _time_node_sizes(self, group, layout, side_bins=None):
+        """``(num_panels, node sums per source, arena bytes, blocks per SM)`` of a layout on the grid of ``group``."""
+        sizes = self.backend.GBComputationGroupWrap().gb_dffr_time_nodes_sizes(
+            *self._dffr_grid(group), self.num_params, *self._dffr_settings(None, group, side_bins),
+            *self._time_node_numbers(layout))
+        return tuple(int(value) for value in sizes)
+
+    def _dffr_analytic_tables(self, grid, inds, eps, num_bin, nparams, num_derivs, settings, rows_per_pass=None):
+        """Buffer of the analytic Fisher tables (float64) for the chunk of sources that _DFFR_ANALYTIC_TABLE_BYTES
+        holds, at least one source and at most the batch, plus the guard values; rows_per_pass None takes the comp's."""
+        kinematics, fresnel, domain = grid
+        source_bytes = int(self.backend.GBComputationGroupWrap().gb_dffr_analytic_table_bytes(
+            kinematics, fresnel, domain, inds, eps, nparams, num_derivs, *settings,
+            self._DFFR_ANALYTIC_ROWS_PER_PASS if rows_per_pass is None else rows_per_pass))
+        chunk = max(1, min(num_bin, int(self._DFFR_ANALYTIC_TABLE_BYTES) // source_bytes))
+        return self.xp.empty(chunk * source_bytes // 8 + self._DFFR_ANALYTIC_GUARD_VALUES, dtype=self.xp.float64)
+
+    #: Device memory that the scratch of one time-node call may take [bytes]; a larger batch runs in chunks.
+    # * Sized so that two years of data run in a few chunks; a call takes no more than its batch needs.
+    # ! It comes out of the headroom of gbbands' band buffers (STFT_BATCH_HEADROOM_BYTES, 8 GiB): raise both together.
+    _TIME_NODE_SCRATCH_BYTES = 2 ** 31
+
+    def _time_node_arguments(self, layout, num_bin):
+        """The time-node arguments of get_ll, fill_global and the F-statistic: the numbers of ``layout`` and the scratch
+        of the node kernel for a chunk of the batch, the most sources whose scratch fits _TIME_NODE_SCRATCH_BYTES; the
+        direct response with empty scratch for ``layout`` None."""
+        xp = self.xp
+        if layout is None:
+            empty_int = xp.empty(0, dtype=xp.int32)
+            return (*self._time_node_numbers(None), xp.empty(0, dtype=xp.complex128), empty_int, empty_int,
+                    empty_int, xp.empty(0, dtype=xp.float64), 0)
+        self._check_time_node_occupancy(layout)
+        num_panels, sums, _, _ = self._time_node_sizes(self.stft_comps, layout)
+        bytes_per_source = 16 * sums + 20 * num_panels
+        chunk = int(max(1, min(num_bin, self._TIME_NODE_SCRATCH_BYTES // bytes_per_source)))
+        decisions = chunk * num_panels
+        return (*self._time_node_numbers(layout), xp.empty(chunk * sums, dtype=xp.complex128),
+                xp.empty(decisions, dtype=xp.int32), xp.empty(decisions, dtype=xp.int32),
+                xp.empty(decisions, dtype=xp.int32), xp.empty(decisions, dtype=xp.float64), chunk)
+
+    def time_node_occupancy(self):
+        """Shared memory per block and blocks per SM of the time-node get_ll kernel of the comp's layout on its device.
+
+        Returns a dict with ``arena_bytes``, the dynamic shared memory of one template, and ``blocks_per_sm``: 0 when a
+        block does not fit the device's shared memory, -1 on the CPU. The node sums take 32 bytes per node, spacecraft
+        and bin of the node band, so the degree and ``n_side_bins`` set both.
+        """
+        _, _, arena_bytes, blocks_per_sm = self._time_node_sizes(
+            self.stft_comps, self._time_node_layout("time_node_occupancy"))
+        return {"arena_bytes": arena_bytes, "blocks_per_sm": blocks_per_sm}
+
+    def _check_time_node_occupancy(self, layout):
+        """Refuse a layout whose block does not fit the device and warn at one block per SM; once per layout."""
+        key = (layout, self._dffr_settings(None, self.stft_comps)[1], self._TIME_NODE_GUARD_BINS)
+        checked = self._time_node_occupancy_checked
+        if key in checked:
+            return
+        _, _, arena_bytes, blocks_per_sm = self._time_node_sizes(self.stft_comps, layout)
+        if blocks_per_sm == 0:
+            raise ValueError(
+                f"the time-node layout needs {arena_bytes} bytes of shared memory per block, more than the device "
+                "gives a block: take fewer nodes per panel (degree) or fewer side bins.")
+        if blocks_per_sm == 1:
+            warnings.warn(
+                f"the time-node layout runs one block per SM ({arena_bytes} bytes of shared memory per block); fewer "
+                "nodes per panel or fewer side bins would run faster.", RuntimeWarning, stacklevel=3)
+        checked[key] = (arena_bytes, blocks_per_sm)
+
     def _envelope_context(self, linear_envelope, group=None):
         """Per-call `linear_envelope` override, best effort.
 
@@ -1273,11 +1488,13 @@ class STFTGBComputations(_GBGradEpsMixin, FastLISAResponseParallelModule):
         )
 
     def get_ll_stft(self, params, data_index=None, noise_index=None,
-                    phase_maximize=False, start_freq_inds=None):
+                    phase_maximize=False, start_freq_inds=None, time_nodes=None):
         """Log-likelihood ``-0.5*(<d|d> + <h|h> - 2<d|h>)`` per binary.
 
         Also stores the raw complex ``self.d_h_out`` / ``self.h_h_out`` (handy
         for cross-checks against the template-based STFTComputationGroup path).
+        ``time_nodes=False`` runs the direct DFFR response for this call; ``None`` keeps the
+        comp's time nodes (``time_node_degree``).
         """
         if phase_maximize:
             raise NotImplementedError("Phase maximization not implemented for STFT GB yet.")
@@ -1288,13 +1505,24 @@ class STFTGBComputations(_GBGradEpsMixin, FastLISAResponseParallelModule):
         data_index, noise_index = self._resolve_indices(num_bin, data_index, noise_index)
 
         if self.response == "dffr":
-            self.backend.GBComputationGroupWrap().gb_dffr_get_ll(
-                d_h_out, h_h_out,
-                *self._dffr_grid(self.stft_comps),
-                p.flatten(), data_index, noise_index,
-                num_bin, self.num_params, *self._dffr_settings(None, self.stft_comps),
-                self._resolve_start_freq_inds(start_freq_inds),
-            )
+            # * One launch per time-node class of the batch: a source's value follows from its own f0.
+            for layout, rows in self._time_node_classes(p, time_nodes) or [(None, None)]:
+                count = num_bin if rows is None else int(rows.size)
+                d_h = d_h_out if rows is None else self.xp.zeros(count, dtype=self.xp.complex128)
+                h_h = h_h_out if rows is None else self.xp.zeros(count, dtype=self.xp.complex128)
+                self.backend.GBComputationGroupWrap().gb_dffr_get_ll(
+                    d_h, h_h,
+                    *self._dffr_grid(self.stft_comps),
+                    (p if rows is None else p[rows]).flatten(),
+                    data_index if rows is None else self.xp.ascontiguousarray(data_index[rows]),
+                    noise_index if rows is None else self.xp.ascontiguousarray(noise_index[rows]),
+                    count, self.num_params, *self._dffr_settings(None, self.stft_comps),
+                    self._resolve_start_freq_inds(start_freq_inds),
+                    *self._time_node_arguments(layout, count),
+                )
+                if rows is not None:
+                    d_h_out[rows] = d_h
+                    h_h_out[rows] = h_h
         else:
             self.backend.GBComputationGroupWrap().gb_stft_get_ll(
                 d_h_out, h_h_out,
@@ -1430,7 +1658,7 @@ class STFTGBComputations(_GBGradEpsMixin, FastLISAResponseParallelModule):
         return N_re, M_re
 
     def get_fstat_terms_stft(self, params, data_index=None, noise_index=None,
-                             start_freq_inds=None):
+                             start_freq_inds=None, time_nodes=None):
         """F-statistic per binary from the two templates T+ and Tx; DFFR response only.
 
         T+ and Tx are the templates at the binary's intrinsic ``(f0, fdot, fddot, lam, beta)``
@@ -1451,7 +1679,8 @@ class STFTGBComputations(_GBGradEpsMixin, FastLISAResponseParallelModule):
             ``2F = N^T M^-1 N`` in closed form from the five products; not finite where T+ and Tx
             are parallel on the support.
 
-        N and M equal those of :meth:`get_fstat_ll_stft` to rounding.
+        N and M equal those of :meth:`get_fstat_ll_stft` to rounding. ``time_nodes`` as in
+        :meth:`get_ll_stft`; with time nodes T+ and Tx share one set of node sums per panel.
         """
         if self.response != "dffr":
             raise NotImplementedError(
@@ -1463,13 +1692,26 @@ class STFTGBComputations(_GBGradEpsMixin, FastLISAResponseParallelModule):
         overlaps = self.xp.zeros((num_bin, 10))
         two_f = self.xp.zeros(num_bin)
         data_index, noise_index = self._resolve_indices(num_bin, data_index, noise_index)
-        self.backend.GBComputationGroupWrap().gb_dffr_get_fstat_terms(
-            projections.reshape(-1), overlaps.reshape(-1), two_f,
-            *self._dffr_grid(self.stft_comps),
-            prepared.flatten(), data_index, noise_index,
-            num_bin, self.num_params, *self._dffr_settings(None, self.stft_comps),
-            self._DFFR_ROWS_PER_PASS, self._resolve_start_freq_inds(start_freq_inds),
-        )
+
+        for layout, rows in self._time_node_classes(prepared, time_nodes) or [(None, None)]:
+            count = num_bin if rows is None else int(rows.size)
+            class_projections = projections if rows is None else self.xp.zeros((count, 4))
+            class_overlaps = overlaps if rows is None else self.xp.zeros((count, 10))
+            class_two_f = two_f if rows is None else self.xp.zeros(count)
+            self.backend.GBComputationGroupWrap().gb_dffr_get_fstat_terms(
+                class_projections.reshape(-1), class_overlaps.reshape(-1), class_two_f,
+                *self._dffr_grid(self.stft_comps),
+                (prepared if rows is None else prepared[rows]).flatten(),
+                data_index if rows is None else self.xp.ascontiguousarray(data_index[rows]),
+                noise_index if rows is None else self.xp.ascontiguousarray(noise_index[rows]),
+                count, self.num_params, *self._dffr_settings(None, self.stft_comps),
+                self._DFFR_ROWS_PER_PASS, self._resolve_start_freq_inds(start_freq_inds),
+                *self._time_node_arguments(layout, count),
+            )
+            if rows is not None:
+                projections[rows] = class_projections
+                overlaps[rows] = class_overlaps
+                two_f[rows] = class_two_f
         self.N_arr, self.M_mat, self.two_F = projections, overlaps, two_f
         return projections, overlaps, two_f
 
@@ -1503,11 +1745,12 @@ class STFTGBComputations(_GBGradEpsMixin, FastLISAResponseParallelModule):
         return two_F.get() if hasattr(two_F, "get") else np.asarray(two_F)
 
     def fill_global_stft(self, params, templates, data_index=None, factors=None,
-                         active_band=True, start_freq_inds=None):
+                         active_band=True, start_freq_inds=None, time_nodes=None):
         """Scatter ``0.5 * factor * fourier_value`` per (time, side-freq, channel)
         pixel into ``templates`` (shape ``(num_templates, nchannels, NT,
         NF_active)`` complex, the layout STFTComputationGroup consumes).
-        Accumulates in place (caller pre-zeroes / accumulates)."""
+        Accumulates in place (caller pre-zeroes / accumulates). ``time_nodes`` as in
+        :meth:`get_ll_stft`."""
         assert isinstance(templates, self.xp.ndarray)
         p = self._prep_params(params)
         num_bin = p.shape[0]
@@ -1519,17 +1762,21 @@ class STFTGBComputations(_GBGradEpsMixin, FastLISAResponseParallelModule):
             factors = self.xp.ones(num_bin, dtype=self.xp.float64)
         else:
             factors = self.xp.asarray(factors, dtype=self.xp.float64)
-
         if self.response == "dffr":
             # ? active_band has no DFFR argument: the STFT grid is the active band, and the
             # ? kernels of the default response ignore it too.
-            self.backend.GBComputationGroupWrap().gb_dffr_fill_global(
-                templates.reshape(-1),
-                *self._dffr_grid(self.stft_comps),
-                p.flatten(), data_index, factors,
-                num_bin, self.num_params, *self._dffr_settings(None, self.stft_comps),
-                self._resolve_start_freq_inds(start_freq_inds),
-            )
+            for layout, rows in self._time_node_classes(p, time_nodes) or [(None, None)]:
+                count = num_bin if rows is None else int(rows.size)
+                self.backend.GBComputationGroupWrap().gb_dffr_fill_global(
+                    templates.reshape(-1),
+                    *self._dffr_grid(self.stft_comps),
+                    (p if rows is None else p[rows]).flatten(),
+                    data_index if rows is None else self.xp.ascontiguousarray(data_index[rows]),
+                    factors if rows is None else self.xp.ascontiguousarray(factors[rows]),
+                    count, self.num_params, *self._dffr_settings(None, self.stft_comps),
+                    self._resolve_start_freq_inds(start_freq_inds),
+                    *self._time_node_arguments(layout, count),
+                )
             return
         self.backend.GBComputationGroupWrap().gb_stft_fill_global(
             templates.reshape(-1),
@@ -1541,6 +1788,58 @@ class STFTGBComputations(_GBGradEpsMixin, FastLISAResponseParallelModule):
             active_band,
             self._resolve_start_freq_inds(start_freq_inds),
         )
+
+    def time_node_panels(self, params):
+        """What the node stage of the comp's time nodes decides, per binary and panel (diagnostic).
+
+        Returns a dict of arrays of shape ``(num_bin, num_panels)``: ``node_start`` and ``node_width``
+        of the node band, ``uses_nodes`` (1 where the pixels in the node band take the time nodes),
+        and ``estimate``, the largest leading Chebyshev coefficient of the channels relative to the
+        largest channel value at the node segments (-1 where the band was too wide to form it).
+        The comp must hold one layout (an integer ``time_node_degree``).
+        """
+        layout = self._time_node_layout("time_node_panels")
+        p = self._prep_params(params)
+        num_bin = p.shape[0]
+        shape = (num_bin, self._time_node_sizes(self.stft_comps, layout)[0])
+        panels = {
+            "node_start": self.xp.zeros(shape, dtype=self.xp.int32),
+            "node_width": self.xp.zeros(shape, dtype=self.xp.int32),
+            "uses_nodes": self.xp.zeros(shape, dtype=self.xp.int32),
+            "estimate": self.xp.zeros(shape, dtype=self.xp.float64),
+        }
+        self.backend.GBComputationGroupWrap().gb_dffr_time_nodes_panels(
+            *(array.reshape(-1) for array in panels.values()),
+            *self._dffr_grid(self.stft_comps),
+            p.flatten(), num_bin, self.num_params, *self._dffr_settings(None, self.stft_comps),
+            *self._time_node_numbers(layout),
+        )
+        return panels
+
+    def time_node_layout(self, num_time_segments, segment_duration):
+        """The time-node layout of the comp that the kernels form on a grid of ``num_time_segments`` segments of
+        ``segment_duration`` seconds (diagnostic, host arrays).
+
+        Returns a dict: ``panel_first_row`` (``num_panels + 1``, the last the segment count), ``node_rows``
+        ``(num_panels, num_nodes)``, ``weights`` ``(num_time_segments, num_nodes)``, the barycentric weights of every
+        segment on the nodes of its panel, and ``leading_weights`` ``(num_panels, num_nodes)``, those of the leading
+        Chebyshev coefficient. The comp must hold one layout (an integer ``time_node_degree``).
+        """
+        degree, panel_days = self._time_node_layout("time_node_layout")
+        values = int(num_time_segments) * 16
+        panel_first_row = np.zeros(int(num_time_segments) + 1, dtype=np.int32)
+        node_rows = np.zeros(values, dtype=np.int32)
+        weights = np.zeros(values, dtype=np.float64)
+        leading_weights = np.zeros(values, dtype=np.float64)
+        num_panels, num_nodes = self.backend.GBComputationGroupWrap().gb_dffr_time_nodes_layout(
+            panel_first_row, node_rows, weights, leading_weights, int(num_time_segments), float(segment_duration),
+            int(degree), float(panel_days))
+        return {
+            "panel_first_row": panel_first_row[:num_panels + 1],
+            "node_rows": node_rows[:num_panels * num_nodes].reshape(num_panels, num_nodes),
+            "weights": weights[:int(num_time_segments) * num_nodes].reshape(int(num_time_segments), num_nodes),
+            "leading_weights": leading_weights[:num_panels * num_nodes].reshape(num_panels, num_nodes),
+        }
 
     def setup_in_model(self, buffer_aca, params_ref_phys, data_index,
                        N_vals=None) -> None:
@@ -1758,6 +2057,19 @@ class STFTGBComputations(_GBGradEpsMixin, FastLISAResponseParallelModule):
                 eps_theta[2] = eps_theta[2] * 100.0
         return eps_theta, scales
 
+    def _information_estimator(self, estimator, easy_central_difference):
+        """The Fisher estimator of a call, checked: ``None`` is ``"analytic"`` for DFFR, else ``"stencil"``."""
+        if estimator is None:
+            estimator = "analytic" if self.response == "dffr" else "stencil"
+        if estimator not in ("analytic", "stencil"):
+            raise ValueError(f"estimator must be 'analytic', 'stencil' or None, got {estimator!r}.")
+        if estimator == "analytic":
+            if self.response != "dffr":
+                raise ValueError(f"estimator='analytic' needs response='dffr', got {self.response!r}.")
+            if easy_central_difference:
+                raise ValueError("easy_central_difference applies to estimator='stencil' only.")
+        return estimator
+
     def information_matrix(self, params, holder=None, inds=None,
                            param_eps=None, param_scales=None,
                            param_eps_relative=1.0e-6,
@@ -1767,17 +2079,39 @@ class STFTGBComputations(_GBGradEpsMixin, FastLISAResponseParallelModule):
                            linear_envelope=RESPONSE_DEFAULT,
                            astro_track: bool = True,
                            start_freq_inds=None,
-                           n_side_bins=None):
+                           n_side_bins=None,
+                           estimator=None,
+                           time_nodes=None):
         """Per-source Fisher information matrix over the STFT (Fresnel) domain, from one kernel.
 
         The kernel builds and contracts the derivative templates per pixel, so there is no
         full-grid workspace and no batch. ``start_freq_inds`` gives the window start of each
         inverse-CSD row, indexed by ``noise_index``; ``None`` is the full grid.
 
-        Same estimator, steps and arguments as
+        ``estimator`` picks the derivatives. ``"analytic"`` (``response="dffr"`` only) takes every
+        derivative from dual-number tables and the moments M0 to M3 of the midpoint series (LAT's
+        ``lat_dffr_analytic_fisher.hh``), on each segment's own band; the steps then only mark
+        parameters active, and ``easy_central_difference`` must stay False. ``"stencil"`` is the
+        estimator below, kept as the reference of the tests. ``None`` is ``"analytic"`` for
+        ``response="dffr"`` and ``"stencil"`` for another response.
+
+        The moments of the analytic estimator come from a series in the chirp rate, 8 terms at
+        most, in x = pi |chirp rate| (T / 2)^2 for segments of T seconds. Up to x = 1.2
+        (``LAT_MIDPOINT_SERIES_LIMIT`` of LAT's ``lat_fresnel.hh``) the entries hold to about
+        1e-6, a rounding-level 1e-12 up to x = 0.2. Beyond x = 1.2 the call raises ValueError:
+        2.0e-10 Hz/s on one-day segments, 5.1e-11 Hz/s on two-day segments. The GB prior stays
+        below it on one-day segments (x = 1.17 at its lower fdot bound at 30 mHz) and passes it
+        on longer ones; a gravitational-wave chirp at 30 mHz gives x = 0.02. For such a source
+        only ``"stencil"`` gives a matrix.
+
+        ``time_nodes`` as in :meth:`get_ll_stft`: ``None`` keeps the comp's time nodes, ``False``
+        the direct moments. With time nodes the analytic estimator takes the moments of every
+        panel from its node segments; the stencil ignores them.
+
+        The stencil has the estimator, steps and arguments of
         :func:`gbgpu.testing.stft_information_matrix_reference`, which is the numerical reference
-        the tests check this against. Two differences from it: ``param_eps[k] <= 0`` freezes
-        parameter ``k`` (zero row and column), and the returned matrices are exactly symmetric.
+        the tests check it against. For both estimators ``param_eps[k] <= 0`` freezes parameter
+        ``k`` (zero row and column), and the returned matrices are exactly symmetric.
         ``linear_envelope`` as in :meth:`get_ll_grad_stft`. ``n_side_bins`` sets the side bins of
         the derivative templates for this call; ``None`` takes the comp's.
 
@@ -1788,6 +2122,7 @@ class STFTGBComputations(_GBGradEpsMixin, FastLISAResponseParallelModule):
         Returns:
             ``(num_bin, num_derivs, num_derivs)`` real Fisher matrices.
         """
+        estimator = self._information_estimator(estimator, easy_central_difference)
         linear_envelope = self._derivative_envelope(linear_envelope)
         if convert_to_ra_dec:
             raise ValueError(
@@ -1829,13 +2164,37 @@ class STFTGBComputations(_GBGradEpsMixin, FastLISAResponseParallelModule):
         inds_arr = xp.asarray(inds, dtype=xp.int32)
         eps_arr = xp.ascontiguousarray(xp.asarray(eps_theta, dtype=xp.float64))
         if self.response == "dffr":
+            grid = self._dffr_grid(group)
+            settings = self._dffr_settings(linear_envelope, group, side_bins)
+            window_starts = self._resolve_start_freq_inds(start_freq_inds)
+        if estimator == "analytic":
+            info_rows = info_flat.reshape(num_bin, num_derivs * num_derivs)
+            # * One launch per time-node class of the batch: a source's matrix follows from its own f0.
+            for layout, rows in self._time_node_classes(p, time_nodes) or [(None, None)]:
+                count = num_bin if rows is None else int(rows.size)
+                rows_per_pass = (self._DFFR_ANALYTIC_ROWS_PER_PASS if layout is None
+                                 else self._DFFR_ANALYTIC_NODE_ROWS_PER_PASS)
+                out = info_flat if rows is None else xp.zeros(count * num_derivs * num_derivs, dtype=xp.float64)
+                self.backend.GBComputationGroupWrap().gb_dffr_analytic_information_matrix(
+                    out,
+                    *grid,
+                    (p if rows is None else p[rows]).reshape(-1),
+                    noise_index if rows is None else xp.ascontiguousarray(noise_index[rows]),
+                    inds_arr, eps_arr,
+                    count, nparams, num_derivs, *settings,
+                    rows_per_pass,
+                    window_starts,
+                    self._dffr_analytic_tables(grid, inds_arr, eps_arr, count, nparams, num_derivs, settings,
+                                               rows_per_pass),
+                    *self._time_node_numbers(layout),
+                )
+                if rows is not None:
+                    info_rows[rows] = out.reshape(count, num_derivs * num_derivs)
+        elif self.response == "dffr":
             self.backend.GBComputationGroupWrap().gb_dffr_information_matrix(
-                info_flat,
-                *self._dffr_grid(group),
-                p.reshape(-1), noise_index, inds_arr, eps_arr,
-                num_bin, nparams, num_derivs, *self._dffr_settings(linear_envelope, group, side_bins),
-                bool(easy_central_difference), self._DFFR_FISHER_ROWS_PER_PASS,
-                self._resolve_start_freq_inds(start_freq_inds),
+                info_flat, *grid, p.reshape(-1), noise_index, inds_arr, eps_arr,
+                num_bin, nparams, num_derivs, *settings,
+                bool(easy_central_difference), self._DFFR_FISHER_ROWS_PER_PASS, window_starts,
             )
         else:
             with self._envelope_context(linear_envelope, group=group):
