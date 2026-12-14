@@ -511,6 +511,38 @@ void GBComputationGroupWrap::gb_stft_information_matrix(
 }
 
 // ---- DFFR GB likelihood bindings (gb_dffr.hh) ------------------------------
+// The time nodes of a call from its arguments: degree 0 runs the direct response, and the scratch of the node kernel
+// may then be empty; gb_dffr.cu checks the scratch against the layout.
+static GBDFFRTimeNodeCall gb_dffr_time_node_call(
+    int degree, double max_panel_days, double tolerance, int guard_bins,
+    array_type<std::complex<double>> node_sums, array_type<int> node_start, array_type<int> node_width,
+    array_type<int> uses_nodes, array_type<double> estimate, int chunk)
+{
+    GBDFFRTimeNodeCall call{degree, max_panel_days, tolerance, guard_bins, nullptr, nullptr, nullptr, nullptr,
+                            nullptr, chunk, 0, 0};
+    if (degree <= 0)
+        return call;
+    call.node_sums = reinterpret_cast<cmplx*>(return_pointer_no_check(node_sums));
+    call.node_start = return_pointer_no_check(node_start);
+    call.node_width = return_pointer_no_check(node_width);
+    call.uses_nodes = return_pointer_no_check(uses_nodes);
+    call.estimate = return_pointer_no_check(estimate);
+    call.node_sums_size = node_sums.size();
+    const size_t sizes[3] = {node_width.size(), uses_nodes.size(), estimate.size()};
+    call.panel_values = node_start.size();
+    for (const size_t size : sizes)
+        call.panel_values = (size < call.panel_values) ? size : call.panel_values;
+    return call;
+}
+
+// The time nodes of a call without scratch: the Fisher matrix and the diagnostics.
+static GBDFFRTimeNodeCall gb_dffr_time_node_settings(int degree, double max_panel_days, double tolerance,
+                                                     int guard_bins)
+{
+    return GBDFFRTimeNodeCall{degree, max_panel_days, tolerance, guard_bins, nullptr, nullptr, nullptr, nullptr,
+                              nullptr, 0, 0, 0};
+}
+
 void GBComputationGroupWrap::gb_dffr_get_ll(
     array_type<std::complex<double>> d_h_out, array_type<std::complex<double>> h_h_out,
     KinematicsTableWrap *kinematics_wrap, STFTFresnelWrap *fresnel_wrap,
@@ -519,7 +551,10 @@ void GBComputationGroupWrap::gb_dffr_get_ll(
     array_type<int> data_index_all, array_type<int> noise_index_all,
     int num_bin, int nparams, double t_ref, int n_side_bins, int tdi_generation,
     bool linear_envelope, bool first_order_delays,
-    array_type<int> start_freq_inds)
+    array_type<int> start_freq_inds, int time_node_degree, double time_node_panel_days, double time_node_tolerance,
+    int time_node_guard_bins,
+    array_type<std::complex<double>> node_sums, array_type<int> node_start,
+    array_type<int> node_width, array_type<int> uses_nodes, array_type<double> estimate, int chunk)
 {
     gb_dffr_get_ll_wrap(
         reinterpret_cast<cmplx*>(return_pointer_and_check_length(d_h_out, "d_h_out", num_bin, 1)),
@@ -530,7 +565,10 @@ void GBComputationGroupWrap::gb_dffr_get_ll(
         return_pointer_and_check_length(noise_index_all, "noise_index_all", num_bin, 1),
         num_bin, nparams, t_ref, n_side_bins, tdi_generation,
         linear_envelope, first_order_delays,
-        stft_start_freq_pointer(start_freq_inds));
+        stft_start_freq_pointer(start_freq_inds),
+        gb_dffr_time_node_call(time_node_degree, time_node_panel_days, time_node_tolerance,
+                               time_node_guard_bins, node_sums, node_start, node_width, uses_nodes, estimate,
+                               chunk));
 }
 
 void GBComputationGroupWrap::gb_dffr_fill_global(
@@ -541,7 +579,10 @@ void GBComputationGroupWrap::gb_dffr_fill_global(
     array_type<double> factors_all,
     int num_bin, int nparams, double t_ref, int n_side_bins, int tdi_generation,
     bool linear_envelope, bool first_order_delays,
-    array_type<int> start_freq_inds)
+    array_type<int> start_freq_inds, int time_node_degree, double time_node_panel_days, double time_node_tolerance,
+    int time_node_guard_bins,
+    array_type<std::complex<double>> node_sums, array_type<int> node_start,
+    array_type<int> node_width, array_type<int> uses_nodes, array_type<double> estimate, int chunk)
 {
     gb_dffr_fill_global_wrap(
         reinterpret_cast<cmplx*>(return_pointer_no_check(template_fill)),
@@ -551,7 +592,10 @@ void GBComputationGroupWrap::gb_dffr_fill_global(
         return_pointer_and_check_length(factors_all, "factors_all", num_bin, 1),
         num_bin, nparams, t_ref, n_side_bins, tdi_generation,
         linear_envelope, first_order_delays,
-        stft_start_freq_pointer(start_freq_inds));
+        stft_start_freq_pointer(start_freq_inds),
+        gb_dffr_time_node_call(time_node_degree, time_node_panel_days, time_node_tolerance,
+                               time_node_guard_bins, node_sums, node_start, node_width, uses_nodes, estimate,
+                               chunk));
 }
 
 void GBComputationGroupWrap::gb_dffr_swap_ll(
@@ -616,7 +660,10 @@ void GBComputationGroupWrap::gb_dffr_get_fstat_terms(
     array_type<int> data_index_all, array_type<int> noise_index_all,
     int num_bin, int nparams, double t_ref, int n_side_bins, int tdi_generation,
     bool linear_envelope, bool first_order_delays,
-    int rows_per_pass, array_type<int> start_freq_inds)
+    int rows_per_pass, array_type<int> start_freq_inds, int time_node_degree, double time_node_panel_days, double time_node_tolerance,
+    int time_node_guard_bins,
+    array_type<std::complex<double>> node_sums, array_type<int> node_start,
+    array_type<int> node_width, array_type<int> uses_nodes, array_type<double> estimate, int chunk)
 {
     gb_dffr_get_fstat_terms_wrap(
         return_pointer_and_check_length(projections_out, "projections_out", num_bin, 4),
@@ -628,7 +675,10 @@ void GBComputationGroupWrap::gb_dffr_get_fstat_terms(
         return_pointer_and_check_length(noise_index_all, "noise_index_all", num_bin, 1),
         num_bin, nparams, t_ref, n_side_bins, tdi_generation,
         linear_envelope, first_order_delays,
-        rows_per_pass, stft_start_freq_pointer(start_freq_inds));
+        rows_per_pass, stft_start_freq_pointer(start_freq_inds),
+        gb_dffr_time_node_call(time_node_degree, time_node_panel_days, time_node_tolerance,
+                               time_node_guard_bins, node_sums, node_start, node_width, uses_nodes, estimate,
+                               chunk));
 }
 
 void GBComputationGroupWrap::gb_dffr_get_ll_grad(
@@ -703,6 +753,45 @@ void GBComputationGroupWrap::gb_dffr_information_matrix(
         rows_per_pass, stft_start_freq_pointer(start_freq_inds));
 }
 
+void GBComputationGroupWrap::gb_dffr_analytic_information_matrix(
+    array_type<double> info_out,
+    KinematicsTableWrap *kinematics_wrap, STFTFresnelWrap *fresnel_wrap,
+    STFTDomainWrap *stft_wrap,
+    array_type<double> params_all, array_type<int> noise_index_all,
+    array_type<int> inds, array_type<double> param_eps,
+    int num_bin, int nparams, int num_derivs, double t_ref, int n_side_bins,
+    int tdi_generation, bool linear_envelope, bool first_order_delays,
+    int rows_per_pass, array_type<int> start_freq_inds, array_type<double> tables,
+    int time_node_degree, double time_node_panel_days, double time_node_tolerance,
+    int time_node_guard_bins)
+{
+    gb_dffr_analytic_information_matrix_wrap(
+        return_pointer_and_check_length(info_out, "info_out", num_derivs * num_derivs, num_bin),
+        &kinematics_wrap->table, fresnel_wrap->fresnel, stft_wrap->domain,
+        return_pointer_and_check_length(params_all, "params_all", nparams, num_bin),
+        return_pointer_and_check_length(noise_index_all, "noise_index_all", num_bin, 1),
+        return_pointer_and_check_length(inds, "inds", num_derivs, 1),
+        return_pointer_and_check_length(param_eps, "param_eps", nparams, 1),
+        num_bin, nparams, num_derivs, t_ref, n_side_bins, tdi_generation,
+        linear_envelope, first_order_delays, rows_per_pass,
+        gb_dffr_time_node_settings(time_node_degree, time_node_panel_days, time_node_tolerance, time_node_guard_bins),
+        stft_start_freq_pointer(start_freq_inds), return_pointer_no_check(tables), tables.size());
+}
+
+size_t GBComputationGroupWrap::gb_dffr_analytic_table_bytes(
+    KinematicsTableWrap *kinematics_wrap, STFTFresnelWrap *fresnel_wrap, STFTDomainWrap *stft_wrap,
+    array_type<int> inds, array_type<double> param_eps, int nparams, int num_derivs, double t_ref,
+    int n_side_bins, int tdi_generation, bool linear_envelope, bool first_order_delays,
+    int rows_per_pass)
+{
+    return gb_dffr_analytic_table_bytes_wrap(
+        &kinematics_wrap->table, fresnel_wrap->fresnel, stft_wrap->domain,
+        return_pointer_and_check_length(inds, "inds", num_derivs, 1),
+        return_pointer_and_check_length(param_eps, "param_eps", nparams, 1),
+        nparams, num_derivs, t_ref, n_side_bins, tdi_generation, linear_envelope, first_order_delays,
+        rows_per_pass);
+}
+
 void GBComputationGroupWrap::gb_dffr_fill_template(
     array_type<std::complex<double>> template_out, array_type<int> start_out,
     KinematicsTableWrap *kinematics_wrap, STFTFresnelWrap *fresnel_wrap,
@@ -751,6 +840,65 @@ void GBComputationGroupWrap::gb_dffr_segment_table(
         return_pointer_and_check_length(params_all, "params_all", nparams, num_bin),
         num_bin, nparams, t_ref, n_side_bins, tdi_generation,
         linear_envelope, first_order_delays);
+}
+
+// ---- Time nodes of the DFFR response: sizes and diagnostics (gb_dffr.hh) -------------------------------
+std::tuple<int, size_t, size_t, int> GBComputationGroupWrap::gb_dffr_time_nodes_sizes(
+    KinematicsTableWrap *kinematics_wrap, STFTFresnelWrap *fresnel_wrap, STFTDomainWrap *stft_wrap,
+    int nparams, double t_ref, int n_side_bins, int tdi_generation, bool linear_envelope,
+    bool first_order_delays, int time_node_degree, double time_node_panel_days, double time_node_tolerance,
+    int time_node_guard_bins)
+{
+    int num_panels = 0, blocks_per_sm = 0;
+    size_t sums_per_source = 0, arena_bytes = 0;
+    gb_dffr_time_nodes_sizes_wrap(
+        &num_panels, &sums_per_source, &arena_bytes, &blocks_per_sm,
+        &kinematics_wrap->table, fresnel_wrap->fresnel, stft_wrap->domain, nparams, t_ref, n_side_bins,
+        tdi_generation, linear_envelope, first_order_delays,
+        gb_dffr_time_node_settings(time_node_degree, time_node_panel_days, time_node_tolerance, time_node_guard_bins));
+    return {num_panels, sums_per_source, arena_bytes, blocks_per_sm};
+}
+
+void GBComputationGroupWrap::gb_dffr_time_nodes_panels(
+    array_type<int> node_start, array_type<int> node_width, array_type<int> uses_nodes,
+    array_type<double> estimate,
+    KinematicsTableWrap *kinematics_wrap, STFTFresnelWrap *fresnel_wrap, STFTDomainWrap *stft_wrap,
+    array_type<double> params_all, int num_bin, int nparams, double t_ref,
+    int n_side_bins, int tdi_generation, bool linear_envelope,
+    bool first_order_delays, int time_node_degree, double time_node_panel_days, double time_node_tolerance,
+    int time_node_guard_bins)
+{
+    const GBDFFRTimeNodeCall call =
+        gb_dffr_time_node_settings(time_node_degree, time_node_panel_days, time_node_tolerance, time_node_guard_bins);
+    int num_panels = 0, blocks_per_sm = 0;
+    size_t sums_per_source = 0, arena_bytes = 0;
+    gb_dffr_time_nodes_sizes_wrap(&num_panels, &sums_per_source, &arena_bytes, &blocks_per_sm,
+                                  &kinematics_wrap->table, fresnel_wrap->fresnel, stft_wrap->domain, nparams, t_ref,
+                                  n_side_bins, tdi_generation, linear_envelope, first_order_delays, call);
+    gb_dffr_time_nodes_panels_wrap(
+        return_pointer_and_check_length(node_start, "node_start", num_bin, num_panels),
+        return_pointer_and_check_length(node_width, "node_width", num_bin, num_panels),
+        return_pointer_and_check_length(uses_nodes, "uses_nodes", num_bin, num_panels),
+        return_pointer_and_check_length(estimate, "estimate", num_bin, num_panels),
+        &kinematics_wrap->table, fresnel_wrap->fresnel, stft_wrap->domain,
+        return_pointer_and_check_length(params_all, "params_all", nparams, num_bin),
+        num_bin, nparams, t_ref, n_side_bins, tdi_generation,
+        linear_envelope, first_order_delays, call);
+}
+
+std::pair<int, int> GBComputationGroupWrap::gb_dffr_time_nodes_layout(
+    nb::ndarray<int, nb::device::cpu, nb::c_contig> panel_first_row,
+    nb::ndarray<int, nb::device::cpu, nb::c_contig> node_rows,
+    nb::ndarray<double, nb::device::cpu, nb::c_contig> weights,
+    nb::ndarray<double, nb::device::cpu, nb::c_contig> leading_weights,
+    int num_time_segments, double segment_duration, int degree, double max_panel_days)
+{
+    size_t node_values = node_rows.size();
+    node_values = (weights.size() < node_values) ? weights.size() : node_values;
+    node_values = (leading_weights.size() < node_values) ? leading_weights.size() : node_values;
+    return gb_dffr_time_nodes_layout_wrap(panel_first_row.data(), panel_first_row.size(), node_rows.data(),
+                                          weights.data(), leading_weights.data(), node_values, num_time_segments,
+                                          segment_duration, degree, max_panel_days);
 }
 
 void GBComputationGroupWrap::gb_wdm_het_swap_ll(
@@ -1493,10 +1641,15 @@ void gbgpu_part(nb::module_ &m) {
     .def("gb_dffr_get_ll", &GBComputationGroupWrap::gb_dffr_get_ll,
          "DFFR GB get_ll: (d|h),(h|h) per binary on the consumer of gb_stft_get_ll, with the DFFR "
          "response on the grid's kinematics table. tdi_generation is 1 or 2 (TDIConfig.generation); "
-         "linear_envelope and first_order_delays are the DFFR settings.")
+         "linear_envelope and first_order_delays are the DFFR settings. time_node_degree above 0 interpolates "
+         "the windowed transforms of every panel from its node segments (degree, longest panel in days, "
+         "tolerance, guard bins); pixels and panels the nodes do not serve take the direct response. node_sums, "
+         "node_start, node_width, uses_nodes and estimate are then the scratch of the node kernel for one chunk "
+         "of `chunk` sources (gb_dffr_time_nodes_sizes); with degree 0 they may be empty.")
     .def("gb_dffr_fill_global", &GBComputationGroupWrap::gb_dffr_fill_global,
          "DFFR GB fill_global: adds factor times the DFFR pixel of every binary into the template "
-         "grid (num_templates, nchannels, num_times, num_freqs), as gb_stft_fill_global does.")
+         "grid (num_templates, nchannels, num_times, num_freqs), as gb_stft_fill_global does. Time nodes as "
+         "for gb_dffr_get_ll.")
     .def("gb_dffr_swap_ll", &GBComputationGroupWrap::gb_dffr_swap_ll,
          "DFFR GB swap_ll: the 5 source-swap inner products per binary over the union of the "
          "add/remove bands, as gb_stft_swap_ll. rows_per_pass (32 or 16) sets the segment rows "
@@ -1522,6 +1675,18 @@ void gbgpu_part(nb::module_ &m) {
          "in inds, each stencil template equal to its fill_global template. info_out layout "
          "[num_bin, num_derivs, num_derivs]; param_eps[inds[d]] <= 0 gives a zero row and column. "
          "rows_per_pass (4 or 8) sets the segment rows per pass on the GPU.")
+    .def("gb_dffr_analytic_information_matrix", &GBComputationGroupWrap::gb_dffr_analytic_information_matrix,
+         "DFFR GB Fisher matrix per source, analytic: every derivative from dual-number tables and the moments "
+         "M0 to M3 of the midpoint series, on each row's own band. info_out layout [num_bin, num_derivs, "
+         "num_derivs]; param_eps[inds[d]] <= 0 gives a zero row and column, a positive step only marks the "
+         "parameter active. rows_per_pass (16 or 32) sets the segment rows per pass on the GPU. tables holds the "
+         "derivative tables of a chunk of sources (gb_dffr_analytic_table_bytes each) plus 16 bytes for the guard "
+         "of the launch; its size sets the chunk. "
+         "Raises ValueError when a reception state lies beyond the midpoint series (x = pi |alpha| (T/2)^2 > 1.2) "
+         "or one source's tables and the guard do not fit. time_node_degree above 0 takes the moments of every panel from its "
+         "node segments (as gb_dffr_get_ll; 16 rows per pass only).")
+    .def("gb_dffr_analytic_table_bytes", &GBComputationGroupWrap::gb_dffr_analytic_table_bytes,
+         "Bytes of the derivative tables of one source for gb_dffr_analytic_information_matrix.")
     .def("gb_dffr_fill_template", &GBComputationGroupWrap::gb_dffr_fill_template,
          "Diagnostic: the compact DFFR template (num_bin, 3, num_times, 2 n_side_bins + 1) of "
          "every binary from its band start per segment, and the band starts (num_bin, num_times). "
@@ -1531,6 +1696,18 @@ void gbgpu_part(nb::module_ &m) {
          "segment: effective frequencies, chirp rates and reference phasors of the 3 reception "
          "states; link amplitudes, envelope slopes, emission phasors and emission frequencies of "
          "the 6 links; the 18 TDI weights; and the band start.")
+    .def("gb_dffr_time_nodes_sizes", &GBComputationGroupWrap::gb_dffr_time_nodes_sizes,
+         "(num_panels, node sums per source, arena bytes, blocks per SM) of the time nodes of a call on the grid: "
+         "the panels and the complex node sums per source of the node kernel's scratch, and the dynamic shared "
+         "memory of a template of the time-node get_ll kernel with its blocks per SM on the current device (0 "
+         "when a block does not fit, -1 on the CPU).")
+    .def("gb_dffr_time_nodes_panels", &GBComputationGroupWrap::gb_dffr_time_nodes_panels,
+         "Diagnostic: per binary and panel, the node-band start and width, whether the panel uses its nodes, "
+         "and the leading Chebyshev coefficient of the channels relative to their largest value at the nodes.")
+    .def("gb_dffr_time_nodes_layout", &GBComputationGroupWrap::gb_dffr_time_nodes_layout,
+         "Diagnostic: the time-node layout the kernels form, into host arrays: panel_first_row "
+         "(num_time_segments + 1 values) and node_rows, weights and leading_weights (num_time_segments * 16 "
+         "values), [panel or segment][node]. Returns (num_panels, num_nodes).")
     ;
 }
 
