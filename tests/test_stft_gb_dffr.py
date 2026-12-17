@@ -324,6 +324,13 @@ class _DFFRCase:
             return self.xp.zeros(0, dtype=np.int32)
         return self.xp.asarray(np.asarray(starts, dtype=np.int32))
 
+    def _no_time_nodes(self):
+        """The time-node arguments of get_ll, fill_global and the F-statistic for the direct response: degree 0 and
+        an empty scratch."""
+        empty_int = self.xp.zeros(0, dtype=np.int32)
+        return (0, 0.0, 0.0, 0, self.xp.zeros(0, dtype=np.complex128), empty_int, empty_int, empty_int,
+                self.xp.zeros(0), 0)
+
     # ---- the comp ----------------------------------------------------------------------------
 
     def get_ll(self, params, starts=None):
@@ -382,6 +389,7 @@ class _DFFRCase:
             9,
             *(self.knobs if knobs is None else knobs),
             self._cells(starts),
+            *self._no_time_nodes(),
         )
         return _host(d_h), _host(h_h)
 
@@ -436,6 +444,7 @@ class _DFFRCase:
             *self.knobs,
             rows_per_pass,
             self._cells(starts),
+            *self._no_time_nodes(),
         )
         projections, overlaps, two_f = (
             _host(out).reshape(num_bin, size) for out, size in zip(outs, sizes)
@@ -457,6 +466,7 @@ class _DFFRCase:
             9,
             *self.knobs,
             self._cells(starts),
+            *self._no_time_nodes(),
         )
         return templates
 
@@ -664,7 +674,8 @@ class DFFRWiringTest(unittest.TestCase):
                         case.entry_swap_ll_grad(batch, batch_remove, GRAD_EPS, GRAD_EPS, starts),
                     ),
                     "information_matrix": (
-                        _host(case.comp.information_matrix(batch, start_freq_inds=starts)),
+                        _host(case.comp.information_matrix(batch, start_freq_inds=starts,
+                                                           estimator="stencil")),
                         case.entry_information_matrix(
                             batch,
                             case.comp._information_matrix_steps(9, None, None, 1e-6)[0],
@@ -1139,6 +1150,8 @@ class _DFFRFisherCase(_DFFRCase):
         return shim
 
     def fisher(self, params, noise_index, **options):
+        # * The stencil estimator, which the reference repeats; the analytic one has its own tests.
+        options.setdefault("estimator", "stencil")
         return _host(self.comp.information_matrix(params, noise_index=noise_index, **options))
 
     def reference(self, params, noise_index, **options):

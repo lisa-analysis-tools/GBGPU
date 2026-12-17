@@ -58,6 +58,8 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/pair.h>
+#include <nanobind/stl/tuple.h>
 
 namespace nb = nanobind;
 
@@ -761,7 +763,10 @@ class GBComputationGroupWrap: public GBComputationGroup, public ReturnPointerBas
         array_type<int> data_index_all, array_type<int> noise_index_all,
         int num_bin, int nparams, double t_ref, int n_side_bins, int tdi_generation,
         bool linear_envelope, bool first_order_delays,
-        array_type<int> start_freq_inds);
+        array_type<int> start_freq_inds, int time_node_degree, double time_node_panel_days, double time_node_tolerance,
+        int time_node_guard_bins,
+        array_type<std::complex<double>> node_sums, array_type<int> node_start,
+        array_type<int> node_width, array_type<int> uses_nodes, array_type<double> estimate, int chunk);
 
     void gb_dffr_fill_global(
         array_type<std::complex<double>> template_fill,
@@ -771,7 +776,10 @@ class GBComputationGroupWrap: public GBComputationGroup, public ReturnPointerBas
         array_type<double> factors_all,
         int num_bin, int nparams, double t_ref, int n_side_bins, int tdi_generation,
         bool linear_envelope, bool first_order_delays,
-        array_type<int> start_freq_inds);
+        array_type<int> start_freq_inds, int time_node_degree, double time_node_panel_days, double time_node_tolerance,
+        int time_node_guard_bins,
+        array_type<std::complex<double>> node_sums, array_type<int> node_start,
+        array_type<int> node_width, array_type<int> uses_nodes, array_type<double> estimate, int chunk);
 
     void gb_dffr_swap_ll(
         array_type<std::complex<double>> d_h_add_out, array_type<std::complex<double>> d_h_remove_out,
@@ -805,7 +813,10 @@ class GBComputationGroupWrap: public GBComputationGroup, public ReturnPointerBas
         array_type<int> data_index_all, array_type<int> noise_index_all,
         int num_bin, int nparams, double t_ref, int n_side_bins, int tdi_generation,
         bool linear_envelope, bool first_order_delays,
-        int rows_per_pass, array_type<int> start_freq_inds);
+        int rows_per_pass, array_type<int> start_freq_inds, int time_node_degree, double time_node_panel_days, double time_node_tolerance,
+        int time_node_guard_bins,
+        array_type<std::complex<double>> node_sums, array_type<int> node_start,
+        array_type<int> node_width, array_type<int> uses_nodes, array_type<double> estimate, int chunk);
 
     void gb_dffr_get_ll_grad(
         array_type<double> grad_out,
@@ -841,6 +852,26 @@ class GBComputationGroupWrap: public GBComputationGroup, public ReturnPointerBas
         bool easy_central_difference, int rows_per_pass,
         array_type<int> start_freq_inds);
 
+    // The analytic Fisher matrix of gb_dffr_analytic_information_matrix_wrap.
+    void gb_dffr_analytic_information_matrix(
+        array_type<double> info_out,
+        KinematicsTableWrap *kinematics_wrap, STFTFresnelWrap *fresnel_wrap,
+        STFTDomainWrap *stft_wrap,
+        array_type<double> params_all, array_type<int> noise_index_all,
+        array_type<int> inds, array_type<double> param_eps,
+        int num_bin, int nparams, int num_derivs, double t_ref, int n_side_bins,
+        int tdi_generation, bool linear_envelope, bool first_order_delays,
+        int rows_per_pass, array_type<int> start_freq_inds, array_type<double> tables,
+        int time_node_degree, double time_node_panel_days, double time_node_tolerance,
+        int time_node_guard_bins);
+
+    // Bytes of the derivative tables of one source for gb_dffr_analytic_information_matrix.
+    size_t gb_dffr_analytic_table_bytes(
+        KinematicsTableWrap *kinematics_wrap, STFTFresnelWrap *fresnel_wrap, STFTDomainWrap *stft_wrap,
+        array_type<int> inds, array_type<double> param_eps, int nparams, int num_derivs, double t_ref,
+        int n_side_bins, int tdi_generation, bool linear_envelope, bool first_order_delays,
+        int rows_per_pass);
+
     // Diagnostics of the DFFR response: the compact template and the segment table.
     void gb_dffr_fill_template(
         array_type<std::complex<double>> template_out, array_type<int> start_out,
@@ -863,6 +894,32 @@ class GBComputationGroupWrap: public GBComputationGroup, public ReturnPointerBas
         array_type<double> params_all, int num_bin, int nparams, double t_ref,
         int n_side_bins, int tdi_generation, bool linear_envelope,
         bool first_order_delays);
+
+    // ---- Time nodes of the DFFR response: sizes and diagnostics (gb_dffr.hh) ----
+    // (num_panels, node sums per source, arena bytes, blocks per SM) of the time nodes on the grid.
+    std::tuple<int, size_t, size_t, int> gb_dffr_time_nodes_sizes(
+        KinematicsTableWrap *kinematics_wrap, STFTFresnelWrap *fresnel_wrap, STFTDomainWrap *stft_wrap,
+        int nparams, double t_ref, int n_side_bins, int tdi_generation, bool linear_envelope,
+        bool first_order_delays, int time_node_degree, double time_node_panel_days, double time_node_tolerance,
+        int time_node_guard_bins);
+
+    void gb_dffr_time_nodes_panels(
+        array_type<int> node_start, array_type<int> node_width, array_type<int> uses_nodes,
+        array_type<double> estimate,
+        KinematicsTableWrap *kinematics_wrap, STFTFresnelWrap *fresnel_wrap, STFTDomainWrap *stft_wrap,
+        array_type<double> params_all, int num_bin, int nparams, double t_ref,
+        int n_side_bins, int tdi_generation, bool linear_envelope,
+        bool first_order_delays, int time_node_degree, double time_node_panel_days, double time_node_tolerance,
+        int time_node_guard_bins);
+
+    // The layout the kernels form, into host arrays of num_time_segments + 1 (panel_first_row) and
+    // num_time_segments * 16 values (the most nodes per panel); returns (num_panels, num_nodes).
+    std::pair<int, int> gb_dffr_time_nodes_layout(
+        nb::ndarray<int, nb::device::cpu, nb::c_contig> panel_first_row,
+        nb::ndarray<int, nb::device::cpu, nb::c_contig> node_rows,
+        nb::ndarray<double, nb::device::cpu, nb::c_contig> weights,
+        nb::ndarray<double, nb::device::cpu, nb::c_contig> leading_weights,
+        int num_time_segments, double segment_duration, int degree, double max_panel_days);
 
     void gb_wdm_het_swap_ll(
         array_type<double> d_h_add_out, array_type<double> d_h_remove_out,
