@@ -32,13 +32,19 @@ from . import cutils, utils
 from .cutils import KNOWN_BACKENDS
 
 from gpubackendtools import Globals
-from .cutils import GBGPUCpuBackend, GBGPUCuda11xBackend, GBGPUCuda12xBackend
+from .cutils import (
+    GBGPUCpuBackend,
+    GBGPUCuda11xBackend,
+    GBGPUCuda12xBackend,
+    GBGPUCuda13xBackend,
+)
 
 
 add_backends = {
     "gbgpu_cpu": GBGPUCpuBackend,
     "gbgpu_cuda11x": GBGPUCuda11xBackend,
     "gbgpu_cuda12x": GBGPUCuda12xBackend,
+    **({"gbgpu_cuda13x": GBGPUCuda13xBackend} if GBGPUCuda13xBackend is not None else {}),
 }
 
 Globals().backends_manager.add_backends(add_backends)

@@ -150,6 +150,7 @@ Contributors
 
 - Mathieu Dubois
 - Maxime Pigou
+- Argyro Sasli
 
 License
 -------
