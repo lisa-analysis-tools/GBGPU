@@ -17,6 +17,11 @@ cdef extern from "gbgpu_utils.hh":
                    double* A_psd, double* E_psd, double df,
                    int* start_ind, int M, int num_bin, int* data_index, int* noise_index, int data_length);
 
+    void fastgb_wave_wrap(cmplx* XYZf, cmplx* AETf, int* start_inds,
+                          const double* params,
+                          const double* tm, const double* P_cat, const double* r_arms,
+                          double T, double armlength, int N, int num_bin, int tdi2);
+
 def get_ll(*args, **kwargs):
 
     (   
@@ -67,3 +72,28 @@ def fill_global(*args, **kwargs):
     fill_global_wrap(<cmplx*> A_glob_in, <cmplx*> E_glob_in,
             <cmplx*> A_template_in, <cmplx*> E_template_in,
             <int*> start_ind_in, M, num_bin, <int*>group_index_in, data_length);
+
+
+def fastgb_wave(*args, **kwargs):
+
+    (
+        XYZf, AETf, start_inds,
+        params,
+        tm, P_cat, r_arms,
+        T, armlength, N, num_bin, tdi2
+    ), tkwargs = wrapper(*args, **kwargs)
+
+    cdef size_t XYZf_in = XYZf
+    cdef size_t AETf_in = AETf
+    cdef size_t start_inds_in = start_inds
+    cdef size_t params_in = params
+    cdef size_t tm_in = tm
+    cdef size_t P_cat_in = P_cat
+    cdef size_t r_arms_in = r_arms
+
+    fastgb_wave_wrap(
+        <cmplx*> XYZf_in, <cmplx*> AETf_in, <int*> start_inds_in,
+        <const double*> params_in,
+        <const double*> tm_in, <const double*> P_cat_in, <const double*> r_arms_in,
+        T, armlength, N, num_bin, tdi2,
+    )

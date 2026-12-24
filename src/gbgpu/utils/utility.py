@@ -238,7 +238,7 @@ def get_N(amp, f0, Tobs, oversample=1):
     # adjust based on the frequency of the source
     N[f0 >= 0.1] = 1024 * mult[f0 >= 0.1]
     N[(f0 >= 0.03) & (f0 < 0.1)] = 512 * mult[(f0 >= 0.03) & (f0 < 0.1)]
-    N[(f0 >= 0.01) & (f0 < 0.3)] = 256 * mult[(f0 >= 0.01) & (f0 < 0.3)]
+    N[(f0 >= 0.01) & (f0 < 0.03)] = 256 * mult[(f0 >= 0.01) & (f0 < 0.03)]
     N[(f0 >= 0.001) & (f0 < 0.01)] = 64 * mult[(f0 >= 0.001) & (f0 < 0.01)]
 
     # if a sensitivity curve is available, verify the SNR is not too high

@@ -7,18 +7,24 @@ import abc
 from typing import Optional, Sequence, TypeVar, Union
 from ..utils.exceptions import *
 
-from gpubackendtools.gpubackendtools import BackendMethods, CpuBackend, Cuda11xBackend, Cuda12xBackend, Cuda13xBackend
+from gpubackendtools.gpubackendtools import BackendMethods, CpuBackend, Cuda11xBackend, Cuda12xBackend
+try:
+    from gpubackendtools.gpubackendtools import Cuda13xBackend
+except ImportError:
+    Cuda13xBackend = None
 from gpubackendtools.exceptions import *
 
 @dataclasses.dataclass
 class GBGPUBackendMethods(BackendMethods):
     get_ll: typing.Callable[(...), None]
     fill_global: typing.Callable[(...), None]
+    fastgb_wave: typing.Optional[typing.Callable[(...), None]] = None
 
 
 class GBGPUBackend:
     get_ll: typing.Callable[(...), None]
     fill_global: typing.Callable[(...), None]
+    fastgb_wave: typing.Optional[typing.Callable[(...), None]]
 
     def __init__(self, gbgpu_backend_methods):
 
@@ -28,6 +34,7 @@ class GBGPUBackend:
 
         self.get_ll = gbgpu_backend_methods.get_ll
         self.fill_global = gbgpu_backend_methods.fill_global
+        self.fastgb_wave = gbgpu_backend_methods.fastgb_wave
 
 
 class GBGPUCpuBackend(CpuBackend, GBGPUBackend):
@@ -54,6 +61,7 @@ class GBGPUCpuBackend(CpuBackend, GBGPUBackend):
         return GBGPUBackendMethods(
             get_ll=gbgpu_backend_cpu.utils.get_ll,
             fill_global=gbgpu_backend_cpu.utils.fill_global,
+            fastgb_wave=getattr(gbgpu_backend_cpu.utils, "fastgb_wave", None),
             xp=numpy,
         )
 
@@ -88,6 +96,7 @@ class GBGPUCuda11xBackend(Cuda11xBackend, GBGPUBackend):
         return GBGPUBackendMethods(
             get_ll=gbgpu_backend_cuda11x.utils.get_ll,
             fill_global=gbgpu_backend_cuda11x.utils.fill_global,
+            fastgb_wave=getattr(gbgpu_backend_cuda11x.utils, "fastgb_wave", None),
             xp=cupy,
         )
 
@@ -121,45 +130,50 @@ class GBGPUCuda12xBackend(Cuda12xBackend, GBGPUBackend):
         return GBGPUBackendMethods(
             get_ll=gbgpu_backend_cuda12x.utils.get_ll,
             fill_global=gbgpu_backend_cuda12x.utils.fill_global,
+            fastgb_wave=getattr(gbgpu_backend_cuda12x.utils, "fastgb_wave", None),
             xp=cupy,
         )
 
 
-class GBGPUCuda13xBackend(Cuda13xBackend, GBGPUBackend):
-    """Implementation of CUDA 13.x backend"""
-    _backend_name : str = "gbgpu_backend_cuda13x"
-    _name = "gbgpu_cuda13x"
-    
-    def __init__(self, *args, **kwargs):
-        Cuda13xBackend.__init__(self, *args, **kwargs)
-        GBGPUBackend.__init__(self, self.cuda13x_module_loader())
-        
-    @staticmethod
-    def cuda13x_module_loader():
-        try:
-            import gbgpu_backend_cuda13x.utils
+if Cuda13xBackend is not None:
+    class GBGPUCuda13xBackend(Cuda13xBackend, GBGPUBackend):
+        """Implementation of CUDA 13.x backend"""
+        _backend_name : str = "gbgpu_backend_cuda13x"
+        _name = "gbgpu_cuda13x"
 
-        except (ModuleNotFoundError, ImportError) as e:
-            raise BackendUnavailableException(
-                "'cuda13x' backend could not be imported."
-            ) from e
+        def __init__(self, *args, **kwargs):
+            Cuda13xBackend.__init__(self, *args, **kwargs)
+            GBGPUBackend.__init__(self, self.cuda13x_module_loader())
 
-        try:
-            import cupy
-        except (ModuleNotFoundError, ImportError) as e:
-            raise MissingDependencies(
-                "'cuda13x' backend requires cupy", pip_deps=["cupy-cuda13x"]
-            ) from e
+        @staticmethod
+        def cuda13x_module_loader():
+            try:
+                import gbgpu_backend_cuda13x.utils
 
-        return GBGPUBackendMethods(
-            get_ll=gbgpu_backend_cuda13x.utils.get_ll,
-            fill_global=gbgpu_backend_cuda13x.utils.fill_global,
-            xp=cupy,
-        )
-        
-        
+            except (ModuleNotFoundError, ImportError) as e:
+                raise BackendUnavailableException(
+                    "'cuda13x' backend could not be imported."
+                ) from e
+
+            try:
+                import cupy
+            except (ModuleNotFoundError, ImportError) as e:
+                raise MissingDependencies(
+                    "'cuda13x' backend requires cupy", pip_deps=["cupy-cuda13x"]
+                ) from e
+
+            return GBGPUBackendMethods(
+                get_ll=gbgpu_backend_cuda13x.utils.get_ll,
+                fill_global=gbgpu_backend_cuda13x.utils.fill_global,
+                fastgb_wave=getattr(gbgpu_backend_cuda13x.utils, "fastgb_wave", None),
+                xp=cupy,
+            )
+else:
+    GBGPUCuda13xBackend = None
+
+
 KNOWN_BACKENDS = {
-    "cuda13x": GBGPUCuda13xBackend,
+    **({"cuda13x": GBGPUCuda13xBackend} if GBGPUCuda13xBackend is not None else {}),
     "cuda12x": GBGPUCuda12xBackend,
     "cuda11x": GBGPUCuda11xBackend,
     "cpu": GBGPUCpuBackend,

@@ -67,6 +67,9 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
     def __init__(self, orbits: Orbits = None, force_backend = None):
         GBGPUParallelModule.__init__(self, force_backend=force_backend)
         self.d_d = None
+        self._orbit_cache = {}
+        self._orbits_t_max = None
+        self._zero_index_cache = None
         self.orbits = orbits
 
     @classmethod
@@ -84,6 +87,11 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         return self.backend.fill_global
 
     @property
+    def fastgb_wave_func(self):
+        """Fused C++/CUDA FastGB waveform generator (or ``None`` if unavailable)."""
+        return getattr(self.backend, "fastgb_wave", None)
+
+    @property
     def orbits(self) -> Orbits:
         """Orbits class."""
         return self._orbits
@@ -99,6 +107,52 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         else:
             self._orbits = orbits
         self.orbits.configure(linear_interp_setup=True)
+        self._orbit_cache.clear()
+        self._orbits_t_max = float(self._orbits.t_base.max())
+
+    def clear_orbit_cache(self) -> None:
+        """Clear cached spacecraft positions and arm unit vectors.
+
+        Call this if ``self.orbits`` is reconfigured or mutated in-place.
+        """
+        self._orbit_cache.clear()
+        self._orbits_t_max = float(self._orbits.t_base.max())
+
+    def _get_cached_orbits(self, T: float, N: int):
+        """Return cached time grid, stacked spacecraft positions, and arm vectors."""
+        arm_length = float(self.orbits.armlength)
+        key = (float(T), int(N), arm_length)
+        cached = self._orbit_cache.get(key)
+        if cached is not None:
+            return cached
+
+        tm = self.xp.linspace(0.0, T, num=N, endpoint=False)
+        P1, P2, P3 = self._spacecraft(tm)
+        P1 = self.xp.asarray(P1, dtype=self.xp.float64)
+        P2 = self.xp.asarray(P2, dtype=self.xp.float64)
+        P3 = self.xp.asarray(P3, dtype=self.xp.float64)
+
+        # Contiguous (3, 3 * N) arrays for single-GEMM projections
+        P_cat_T = self.xp.ascontiguousarray(self.xp.hstack((P1.T, P2.T, P3.T)))
+        inv_arm = 1.0 / arm_length
+        r12_T = (P2 - P1).T * inv_arm
+        r23_T = (P3 - P2).T * inv_arm
+        r31_T = (P1 - P3).T * inv_arm
+        r_arms_T = self.xp.ascontiguousarray(self.xp.hstack((r12_T, r23_T, r31_T)))
+
+        if len(self._orbit_cache) >= 16:
+            self._orbit_cache.clear()
+        cached = (tm, P_cat_T, r_arms_T)
+        self._orbit_cache[key] = cached
+        return cached
+
+    def _get_zero_index(self, num_bin: int):
+        """Return a cached length-``num_bin`` int32 zero array on the active backend."""
+        buf = self._zero_index_cache
+        if buf is None or buf.shape[0] != num_bin:
+            buf = self.xp.zeros(num_bin, dtype=self.xp.int32)
+            self._zero_index_cache = buf
+        return buf
 
     @property
     def citation(self):
@@ -178,21 +232,10 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         N_obs = int(T / dt)
         T = N_obs * dt
 
-        if T > self.orbits.t_base.max():
+        if T > self._orbits_t_max:
             raise ValueError(
-                f"Observation time ({T}) is larger than length of time in orbital information ({self.orbits.t_base.max()})"
+                f"Observation time ({T}) is larger than length of time in orbital information ({self._orbits_t_max})"
             )
-
-        # if given scalar parameters, make sure at least 1D
-        amp = np.atleast_1d(amp)
-        f0 = np.atleast_1d(f0)
-        fdot = np.atleast_1d(fdot)
-        fddot = np.atleast_1d(fddot)
-        phi0 = np.atleast_1d(phi0)
-        iota = np.atleast_1d(iota)
-        psi = np.atleast_1d(psi)
-        lam = np.atleast_1d(lam)
-        beta = np.atleast_1d(beta)
 
         # if circular base
         if len(args) == 0:
@@ -203,46 +246,87 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         # set N if it is not given based on timescales in the waveform
         if N is None:
-            N_temp = self.special_get_N(amp, f0, T, *args, oversample=oversample)
-            N = N_temp.max()
+            amp_cpu = amp.get() if hasattr(amp, "get") else amp
+            f0_cpu = f0.get() if hasattr(f0, "get") else f0
+            N_temp = self.special_get_N(
+                np.atleast_1d(amp_cpu), np.atleast_1d(f0_cpu), T, *args, oversample=oversample
+            )
+            N = int(N_temp.max())
+
+        # Bind active array module once to avoid repeated backend-manager lookups
+        xp = self.xp
+
+        # ensure 1D float64 arrays on active backend without redundant copies;
+        # batch NumPy -> GPU host-to-device copies into a single contiguous (9, num_bin) buffer
+        raw_params = (amp, f0, fdot, fddot, phi0, iota, psi, lam, beta)
+        stacked_params = None
+        if xp is not np and not all(isinstance(p, xp.ndarray) for p in raw_params):
+            stacked_cpu = np.vstack(
+                [np.atleast_1d(np.asarray(p.get() if hasattr(p, "get") else p, dtype=np.float64)) for p in raw_params]
+            )
+            stacked_params = xp.asarray(stacked_cpu)
+            amp, f0, fdot, fddot, phi0, iota, psi, lam, beta = stacked_params
+        else:
+            amp, f0, fdot, fddot, phi0, iota, psi, lam, beta = (
+                xp.atleast_1d(xp.asarray(p, dtype=xp.float64)) for p in raw_params
+            )
 
         # number of binaries is determined from length of amp array
         self.num_bin = num_bin = len(amp)
 
-        # polar angle from ecliptic latitude
-        theta = np.pi / 2 - beta
-
         # bin spacing
-        self.df = df = 1 / T
-
-        # instantiate GPU/CPU arrays
-
-        # copy to GPU if needed
-        amp = self.xp.asarray(amp.copy())
-        f0 = self.xp.asarray(f0.copy())  # in mHz
-        fdot = self.xp.asarray(fdot.copy())
-        fddot = self.xp.asarray(fddot.copy())
-        phi0 = self.xp.asarray(phi0.copy())
-        iota = self.xp.asarray(iota.copy())
-        psi = self.xp.asarray(psi.copy())
-        lam = self.xp.asarray(lam.copy())
-        theta = self.xp.asarray(theta.copy())
-
-        cosiota = self.xp.cos(iota.copy())
-
+        self.df = df = 1.0 / T
         self.N = N
 
-        # figure out start inds
-        q_check = (f0 * T).astype(np.int32)
-        # self.start_inds = (q_check - N / 2).astype(xp.int32)
-        # self.start_inds = (q_check - N / 2).astype(xp.int32)
+        # cached time grid, spacecraft positions, and constellation arm unit vectors
+        tm, P_cat_T, r_arms_T = self._get_cached_orbits(T, N)
 
-        cosiota = self.xp.cos(iota)
+        # Fused single-kernel C++/CUDA fast path for circular GBs with power-of-2 N <= 1024.
+        # Subclasses that override shift_frequency/add_to_argS (e.g. GBGPUThirdBody) or
+        # non-power-of-2 / large-N calls fall back to the vectorized Python/CuPy path below.
+        fastgb_fn = self.fastgb_wave_func
+        if (
+            fastgb_fn is not None
+            and len(args) == 0
+            and type(self).shift_frequency is GBGPU.shift_frequency
+            and type(self).add_to_argS is GBGPU.add_to_argS
+            and 2 <= N <= 1024
+            and (N & (N - 1)) == 0
+        ):
+            if stacked_params is None:
+                stacked_params = xp.vstack((amp, f0, fdot, fddot, phi0, iota, psi, lam, beta))
+            XYZf = xp.empty((num_bin, 3, N), dtype=xp.complex128)
+            AETf = xp.empty((num_bin, 3, N), dtype=xp.complex128)
+            start_inds = xp.empty(num_bin, dtype=xp.int32)
+            fastgb_fn(
+                XYZf,
+                AETf,
+                start_inds,
+                stacked_params,
+                tm,
+                P_cat_T,
+                r_arms_T,
+                float(T),
+                float(self.orbits.armlength),
+                int(N),
+                int(num_bin),
+                int(bool(tdi2)),
+            )
+            self.start_inds = self.kmin = start_inds
+            self.XYZf = XYZf
+            self.AETf = AETf
+            return
+
+        # polar angle from ecliptic latitude
+        theta = (0.5 * np.pi) - beta
+
+        cosiota = xp.cos(iota)
 
         # transfer frequency
-        fstar = C_SI / (self.orbits.armlength * 2 * np.pi)
+        fstar = C_SI / (self.orbits.armlength * 2.0 * np.pi)
 
-        cosps, sinps = self.xp.cos(2.0 * psi), self.xp.sin(2.0 * psi)
+        cosps = xp.cos(2.0 * psi)
+        sinps = xp.sin(2.0 * psi)
 
         Aplus = amp * (1.0 + cosiota * cosiota)
         Across = -2.0 * amp * cosiota
@@ -250,142 +334,136 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         DP = Aplus * cosps - 1.0j * Across * sinps
         DC = -Aplus * sinps - 1.0j * Across * cosps
 
-        # sky location basis vectors
-        sinth, costh = self.xp.sin(theta), self.xp.cos(theta)
-        sinph, cosph = self.xp.sin(lam), self.xp.cos(lam)
-        u = self.xp.array([costh * cosph, costh * sinph, -sinth]).T[:, None, :]
-        v = self.xp.array([sinph, -cosph, self.xp.zeros_like(cosph)]).T[:, None, :]
-        k = self.xp.array([-sinth * cosph, -sinth * sinph, -costh]).T[:, None, :]
+        # sky location basis vectors packed into (3 * num_bin, 3) for single-GEMM arm projections:
+        # [0:B] = k, [B:2B] = u, [2B:3B] = v
+        sinth, costh = xp.sin(theta), xp.cos(theta)
+        sinph, cosph = xp.sin(lam), xp.cos(lam)
+        k_u_v = xp.empty((3 * num_bin, 3), dtype=xp.float64)
+        k_u_v[:num_bin, 0] = -sinth * cosph
+        k_u_v[:num_bin, 1] = -sinth * sinph
+        k_u_v[:num_bin, 2] = -costh
+        k_u_v[num_bin : 2 * num_bin, 0] = costh * cosph
+        k_u_v[num_bin : 2 * num_bin, 1] = costh * sinph
+        k_u_v[num_bin : 2 * num_bin, 2] = -sinth
+        k_u_v[2 * num_bin :, 0] = sinph
+        k_u_v[2 * num_bin :, 1] = -cosph
+        k_u_v[2 * num_bin :, 2] = 0.0
 
-        # polarization tensors
-        eplus = self.xp.matmul(v.transpose(0, 2, 1), v) - self.xp.matmul(
-            u.transpose(0, 2, 1), u
-        )
-        ecross = self.xp.matmul(u.transpose(0, 2, 1), v) + self.xp.matmul(
-            v.transpose(0, 2, 1), u
-        )
-
-        # time points evaluated
-        tm = self.xp.linspace(0, T, num=N, endpoint=False)
-
-        # get the spacecraft positions from orbits
-        Ps = self._spacecraft(tm)
-
-        # time domain information
-        Gs, q = self._construct_slow_part(
+        # time domain information (fully vectorized without (B, 3, N) intermediate tensor loops)
+        Gs, q = self._construct_slow_part_fast(
             T,
-            self.orbits.armlength,
-            Ps,
+            P_cat_T,
+            r_arms_T,
             tm,
             f0,
             fdot,
             fddot,
             fstar,
             phi0,
-            k,
+            k_u_v,
             DP,
             DC,
-            eplus,
-            ecross,
             *add_args,
         )
 
         # transform to TDI observables
         XYZf, f_min = self._computeXYZ(T, Gs, f0, fdot, fddot, fstar, amp, q, tm)
 
-        self.start_inds = self.kmin = self.xp.round(f_min / df).astype(int)
-        self.start_inds = self.kmin = self.xp.round(f_min / df).astype(int)
+        self.start_inds = self.kmin = xp.round(f_min / df).astype(int)
         fctr = 0.5 * T / N
 
         # adjust for TDI2 if needed
         if tdi2:
-            omegaL = 2 * np.pi * f0 * (self.orbits.armlength / C_SI)
-            tdi2_factor = 2.0j * self.xp.sin(2 * omegaL) * self.xp.exp(-2j * omegaL)
-            fctr *= tdi2_factor
+            omegaL = 2.0 * np.pi * f0 * (self.orbits.armlength / C_SI)
+            tdi2_factor = 2.0j * xp.sin(2.0 * omegaL) * xp.exp(-2.0j * omegaL)
+            XYZf *= (fctr * tdi2_factor)[:, None, None]
+        else:
+            XYZf *= fctr
 
-        if isinstance(fctr, float):
-            fctr = self.xp.array([fctr])
-
-        XYZf *= fctr[:, None, None]
-
-        # we do not care about T right now
-        self.AETf = self.xp.asarray(AET(XYZf[:, 0], XYZf[:, 1], XYZf[:, 2])).transpose(
-            1, 0, 2
-        )
+        # compute contiguous A, E, T channels directly from X, Y, Z
+        X, Y, Z = XYZf[:, 0], XYZf[:, 1], XYZf[:, 2]
+        AETf = xp.empty_like(XYZf)
+        AETf[:, 0] = (Z - X) * (1.0 / np.sqrt(2.0))
+        AETf[:, 1] = (X - 2.0 * Y + Z) * (1.0 / np.sqrt(6.0))
+        AETf[:, 2] = (X + Y + Z) * (1.0 / np.sqrt(3.0))
+        self.AETf = AETf
         # setup waveforms for efficient GPU likelihood or global template building
         self.XYZf = XYZf
 
     @property
     def X_out(self):
         """X channel."""
-        return self.XYZf[:, 0].T.flatten()
+        return self.xp.ascontiguousarray(self.XYZf[:, 0].T).ravel()
 
     @property
     def Y_out(self):
         """Y channel."""
-        return self.XYZf[:, 1].T.flatten()
+        return self.xp.ascontiguousarray(self.XYZf[:, 1].T).ravel()
 
     @property
     def Z_out(self):
         """Z channel."""
-        return self.XYZf[:, 2].T.flatten()
+        return self.xp.ascontiguousarray(self.XYZf[:, 2].T).ravel()
 
     @property
     def A_out(self):
         """A channel."""
-        return self.AETf[:, 0].T.flatten()
+        return self.xp.ascontiguousarray(self.AETf[:, 0].T).ravel()
 
     @property
     def E_out(self):
         """E channel."""
-        return self.AETf[:, 1].T.flatten()
+        return self.xp.ascontiguousarray(self.AETf[:, 1].T).ravel()
 
     @property
     def T_out(self):
         """T channel."""
-        return self.AETf[:, 2].T.flatten()
+        return self.xp.ascontiguousarray(self.AETf[:, 2].T).ravel()
 
     def _computeXYZ(self, T, Gs, f0, fdot, fddot, fstar, ampl, q, tm):
         """Compute TDI X, Y, Z from y_sr"""
+        xp = self.xp
 
         # get true frequency as a function of time
         f = (
             f0[:, None]
             + fdot[:, None] * tm[None, :]
-            + 1 / 2 * fddot[:, None] * tm[None, :] ** 2
+            + (0.5 * fddot[:, None]) * (tm[None, :] * tm[None, :])
         )
 
         # compute transfer function
-        omL = f / fstar
-        SomL = self.xp.sin(omL)
-        fctr = self.xp.exp(-1.0j * omL)
-        fctr2 = 4.0 * omL * SomL * fctr / ampl[:, None]
+        omL = f * (1.0 / fstar)
+        SomL = xp.sin(omL)
+        fctr = xp.exp(-1.0j * omL)
+        fctr2 = (4.0 * omL * SomL) * fctr * (1.0 / ampl[:, None])
 
         # Notes from LDC below
 
         ### I have factored out 1 - exp(1j*omL) and transformed to
         ### fractional frequency: those are in fctr2
-        ### I have rremoved Ampl to reduce dynamical range, will restore it later
+        ### I have removed Ampl to reduce dynamical range, will restore it later
 
-        Xsl = Gs["21"] - Gs["31"] + (Gs["12"] - Gs["13"]) * fctr
-        Ysl = Gs["32"] - Gs["12"] + (Gs["23"] - Gs["21"]) * fctr
-        Zsl = Gs["13"] - Gs["23"] + (Gs["31"] - Gs["32"]) * fctr
-
-        # time domain slow part
-        XYZsl = fctr2[:, None, :] * self.xp.array([Xsl, Ysl, Zsl]).transpose(1, 0, 2)
+        if isinstance(Gs, tuple):
+            # Fast vectorized path: G_fwd = [G12, G23, G31], G_rev = [G21, G32, G13]
+            G_fwd, G_rev = Gs
+            XYZsl = xp.empty_like(G_fwd)
+            XYZsl[:, 0] = fctr2 * (G_rev[:, 0] - G_fwd[:, 2] + (G_fwd[:, 0] - G_rev[:, 2]) * fctr)
+            XYZsl[:, 1] = fctr2 * (G_rev[:, 1] - G_fwd[:, 0] + (G_fwd[:, 1] - G_rev[:, 0]) * fctr)
+            XYZsl[:, 2] = fctr2 * (G_rev[:, 2] - G_fwd[:, 1] + (G_fwd[:, 2] - G_rev[:, 1]) * fctr)
+        else:
+            Xsl = Gs["21"] - Gs["31"] + (Gs["12"] - Gs["13"]) * fctr
+            Ysl = Gs["32"] - Gs["12"] + (Gs["23"] - Gs["21"]) * fctr
+            Zsl = Gs["13"] - Gs["23"] + (Gs["31"] - Gs["32"]) * fctr
+            XYZsl = fctr2[:, None, :] * xp.array([Xsl, Ysl, Zsl]).transpose(1, 0, 2)
 
         # frequency domain slow part
-        XYZf_slow = ampl[:, None, None] * self.xp.fft.fft(XYZsl, axis=-1)
+        XYZf = xp.fft.fftshift(xp.fft.fft(XYZsl, axis=-1), axes=-1)
+        XYZf *= ampl[:, None, None]
 
-        # for testing
-        # Xtry = 4.0*(self.G21 - self.G31 + (self.G12 - self.G13)*fctr)/self.ampl
-
-        M = XYZf_slow.shape[2]  # len(XYZf_slow)
-        XYZf = self.xp.fft.fftshift(XYZf_slow, axes=-1)
-
+        M = XYZf.shape[2]
         # closest bin frequency
-        f0 = (q - M / 2) / T  # freq = (q + self.xp.arange(M) - M/2)/T
-        return XYZf, f0
+        f_min = (q - 0.5 * M) / T
+        return XYZf, f_min
 
     def _spacecraft(self, t):
         """Compute space craft positions as a function of time"""
@@ -395,6 +473,105 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         P2 = self.orbits.get_pos(t, self.xp.full_like(t, 2).astype(self.xp.int32))
         P3 = self.orbits.get_pos(t, self.xp.full_like(t, 3).astype(self.xp.int32))
         return [P1, P2, P3]
+
+    def _construct_slow_part_fast(
+        self,
+        T,
+        P_cat_T,
+        r_arms_T,
+        tm,
+        f0,
+        fdot,
+        fddot,
+        fstar,
+        phi0,
+        k_u_v,
+        DP,
+        DC,
+        *add_args,
+    ):
+        """Vectorized slow-part construction using cached orbit geometry and direct
+        rank-1 polarization contractions ``r^T (v v^T - u u^T) r = (v.r)^2 - (u.r)^2``
+        and ``r^T (u v^T + v u^T) r = 2 (u.r)(v.r)``.
+        """
+        xp = self.xp
+        num_bin = len(f0)
+        Nt = len(tm)
+
+        # Single BLAS GEMM for wave propagation vector dotted with all 3 spacecraft positions
+        k_2d = k_u_v[:num_bin]
+        kdotP = (k_2d @ P_cat_T).reshape(num_bin, 3, Nt)
+        kdotP /= C_SI
+
+        # Single BLAS GEMM for k, u, v dotted with all 3 arm unit vectors (12, 23, 31)
+        kuv_r = (k_u_v @ r_arms_T).reshape(3, num_bin, 3, Nt)
+        kdotr_pos = kuv_r[0]
+        udotr = kuv_r[1]
+        vdotr = kuv_r[2]
+
+        # delayed time at the spacecraft
+        xi = tm[None, None, :] - kdotP
+        xi2 = xi * xi
+
+        # instantaneous frequency of wave at the spacecraft at xi
+        fi = f0[:, None, None] + fdot[:, None, None] * xi + (0.5 * fddot[:, None, None]) * xi2
+
+        # subclass hook (no-op for circular GBGPU; third-body Doppler shift for GBGPUThirdBody)
+        fi = self.shift_frequency(fi, xi, *add_args)
+
+        # transfer frequency ratio
+        fonfs = fi / fstar
+
+        # index of nearest Fourier bin
+        q = xp.rint(f0 * T)
+        om = 2.0 * np.pi * f0
+        df_rad = 2.0 * np.pi * (q / T)
+
+        # polarization contractions along arms (12, 23, 31)
+        A_arms = (
+            (vdotr * vdotr - udotr * udotr) * DP[:, None, None]
+            + (2.0 * udotr * vdotr) * DC[:, None, None]
+        )
+
+        argS = (
+            phi0[:, None, None]
+            + (om - df_rad)[:, None, None] * tm[None, None, :]
+            + (np.pi * fdot[:, None, None]) * xi2
+            + ((np.pi / 3.0) * fddot[:, None, None]) * (xi2 * xi)
+        )
+
+        # subclass hook (no-op for circular GBGPU; third-body phase for GBGPUThirdBody)
+        argS = self.add_to_argS(argS, f0, fdot, fddot, xi, *add_args)
+
+        phase_sc = om[:, None, None] * kdotP - argS
+
+        # Forward links (12, 23, 31) use spacecraft (0, 1, 2) and +k.r
+        arg_fwd = 0.5 * fonfs * (1.0 + kdotr_pos)
+        G_fwd = (
+            0.25
+            * (xp.sin(arg_fwd) / arg_fwd)
+            * xp.exp(-1.0j * (arg_fwd + phase_sc))
+            * A_arms
+        )
+
+        # Reverse links (21, 32, 13) use spacecraft (1, 2, 0) and -k.r
+        fonfs_rev = xp.empty_like(fonfs)
+        fonfs_rev[:, 0] = fonfs[:, 1]
+        fonfs_rev[:, 1] = fonfs[:, 2]
+        fonfs_rev[:, 2] = fonfs[:, 0]
+        phase_rev = xp.empty_like(phase_sc)
+        phase_rev[:, 0] = phase_sc[:, 1]
+        phase_rev[:, 1] = phase_sc[:, 2]
+        phase_rev[:, 2] = phase_sc[:, 0]
+        arg_rev = 0.5 * fonfs_rev * (1.0 - kdotr_pos)
+        G_rev = (
+            0.25
+            * (xp.sin(arg_rev) / arg_rev)
+            * xp.exp(-1.0j * (arg_rev + phase_rev))
+            * A_arms
+        )
+
+        return (G_fwd, G_rev), q
 
     def _construct_slow_part(
         self,
@@ -427,9 +604,10 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         r["31"] = -r["13"]
 
         # wave propagation axis dotted with constellation unit vectors
+        k_2d = k.reshape(-1, 3)
         kdotr = dict()
         for ij in ["12", "13", "23"]:
-            kdotr[ij] = self.xp.dot(k.squeeze(), r[ij].T)  ### should be size Nt
+            kdotr[ij] = self.xp.dot(k_2d, r[ij].T)  ### should be size Nt
             kdotr[ij[-1] + ij[0]] = -kdotr[ij]
 
         # wave propagation axis dotted with spacecraft positions
@@ -459,7 +637,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         # LDC notes with '###'
         ### compute transfer f-n
-        q = np.rint(f0 * T)  # index of nearest Fourier bin
+        q = self.xp.rint(f0 * T)  # index of nearest Fourier bin
         df = 2.0 * np.pi * (q / T)
         om = 2.0 * np.pi * f0
 
@@ -542,32 +720,32 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
     @property
     def A(self):
         """return A channel reshaped based on number of binaries"""
-        return self.A_out.reshape(self.N, self.num_bin).T
+        return self.AETf[:, 0]
 
     @property
     def E(self):
         """return E channel reshaped based on number of binaries"""
-        return self.E_out.reshape(self.N, self.num_bin).T
+        return self.AETf[:, 1]
 
     @property
     def T(self):
         """return T channel reshaped based on number of binaries"""
-        return self.T_out.reshape(self.N, self.num_bin).T
+        return self.AETf[:, 2]
 
     @property
     def X(self):
         """return X channel reshaped based on number of binaries"""
-        return self.X_out.reshape(self.N, self.num_bin).T
+        return self.XYZf[:, 0]
 
     @property
     def Y(self):
         """return Y channel reshaped based on number of binaries"""
-        return self.Y_out.reshape(self.N, self.num_bin).T
+        return self.XYZf[:, 1]
 
     @property
     def Z(self):
         """return Z channel reshaped based on number of binaries"""
-        return self.Z_out.reshape(self.N, self.num_bin).T
+        return self.XYZf[:, 2]
 
     @property
     def freqs(self):
@@ -586,6 +764,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         start_freq_ind=0,
         data_index=None,
         noise_index=None,
+        return_gpu=False,
         **kwargs,
     ):
         """Get batched log likelihood
@@ -629,13 +808,16 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 PSD to use for each source.
                 If ``None``, this will be filled with zeros and only analyzed with the first
                 PSD given. Default is ``None``.
+            return_gpu (bool, optional): If ``True`` and running on a GPU backend, return
+                the log-likelihood array on the GPU without transferring to host memory.
+                Default is ``False``.
             **kwargs (dict, optional): Passes keyword arguments to the :func:`run_wave` method.
 
         Raises:
             TypeError: If data arrays are NumPy/CuPy while template arrays are CuPy/NumPy.
 
         Returns:
-            1D double np.ndarray: Log likelihood values associated with each binary.
+            1D double np.ndarray or xp.ndarray: Log likelihood values associated with each binary.
 
         """
 
@@ -647,15 +829,21 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         # produce TDI templates
         self.run_wave(*params, **kwargs)
 
+        xp = self.xp
         df = self.df
 
         # check if arrays are of same type
-        if isinstance(data[0], self.xp.ndarray) is False:
+        if isinstance(data[0], xp.ndarray) is False:
             raise TypeError(
                 "Make sure the data arrays are the same type as template arrays (cupy vs numpy)."
             )
 
-        # make sure index information if provided properly
+        # make sure index information is provided properly (zero-copy when already base-aligned C-contiguous)
+        def _as_flat_base_aligned(arr):
+            if hasattr(arr, "data") and getattr(arr.data, "offset", 0) != 0:
+                return arr.copy().ravel()
+            return xp.ascontiguousarray(arr).ravel()
+
         if data[0].ndim == 1:
             if data_index is not None:
                 raise ValueError("If inputing 1D data, cannot use data_index kwarg.")
@@ -666,31 +854,35 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         elif data[0].ndim == 2:
             data_length = data[0].shape[1]
-            data = [dat.copy().flatten() for dat in data]
+            data = [_as_flat_base_aligned(dat) for dat in data]
 
         if psd[0].ndim == 2:
-            psd = [psd_i.copy().flatten() for psd_i in psd]
+            psd = [_as_flat_base_aligned(psd_i) for psd_i in psd]
 
-        # fill index values if not given
-        if data_index is None:
-            data_index = self.xp.zeros(self.num_bin, dtype=self.xp.int32)
-        if noise_index is None:
-            noise_index = self.xp.zeros(self.num_bin, dtype=self.xp.int32)
+        # fill index values if not given (reuse zero buffer and avoid GPU->CPU .max() sync)
+        user_data_index = data_index is not None
+        user_noise_index = noise_index is not None
+        if not user_data_index:
+            data_index = self._get_zero_index(self.num_bin)
+        if not user_noise_index:
+            noise_index = self._get_zero_index(self.num_bin)
 
         # check that index values are ready for computation
         assert len(data_index) == self.num_bin
         assert len(data_index) == len(noise_index)
-        assert data_index.dtype == self.xp.int32
-        assert noise_index.dtype == self.xp.int32
-        assert data_index.max() * data_length <= len(data[0])
-        assert noise_index.max() * data_length <= len(data[0])
+        assert data_index.dtype == xp.int32
+        assert noise_index.dtype == xp.int32
+        if user_data_index:
+            assert int(data_index.max()) * data_length <= len(data[0])
+        if user_noise_index:
+            assert int(noise_index.max()) * data_length <= len(psd[0])
 
-        # initialize Likelihood terms <d|h> and <h|h>
-        d_h = self.xp.zeros(self.num_bin, dtype=self.xp.complex128)
-        h_h = self.xp.zeros(self.num_bin, dtype=self.xp.complex128)
+        # initialize Likelihood terms <d|h> and <h|h> (kernel writes every entry 0..num_bin-1)
+        d_h = xp.empty(self.num_bin, dtype=xp.complex128)
+        h_h = xp.empty(self.num_bin, dtype=xp.complex128)
 
         # shift start inds based on the starting index of the data stream
-        start_inds_temp = (self.start_inds - start_freq_ind).astype(self.xp.int32)
+        start_inds_temp = (self.start_inds - start_freq_ind).astype(xp.int32)
 
         # get ll through C/CUDA
         self.get_ll_func(
@@ -713,26 +905,22 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         if phase_marginalize:
             self.non_marg_d_h = d_h.copy()
-            try:
+            if not return_gpu and hasattr(self.non_marg_d_h, "get"):
                 self.non_marg_d_h = self.non_marg_d_h.get()
-            except AttributeError:
-                pass
 
-            d_h = self.xp.abs(d_h)
+            d_h = xp.abs(d_h)
 
         # store these likelihood terms for later if needed
         self.h_h = h_h
         self.d_h = d_h
 
         # compute Likelihood
-        like_out = -1.0 / 2.0 * (self.d_d + h_h - 2 * d_h).real
+        like_out = -0.5 * (self.d_d + h_h.real - 2.0 * d_h.real)
 
-        # back to CPU if on GPU
-        try:
+        # back to CPU if on GPU unless return_gpu=True
+        if not return_gpu and hasattr(like_out, "get"):
             return like_out.get()
-
-        except AttributeError:
-            return like_out
+        return like_out
 
     def fill_global_template(
         self, group_index, templates, A, E, start_inds, N=None, start_freq_ind=0
@@ -904,9 +1092,9 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         if fmax is None:
             fmax = 1 / (2 * dt)
 
-        if T > self.orbits.t_base.max():
+        if T > self._orbits_t_max:
             raise ValueError(
-                f"Observation time ({T}) is larger than length of time in orbital information ({self.orbits.t_base.max()})"
+                f"Observation time ({T}) is larger than length of time in orbital information ({self._orbits_t_max})"
             )
 
         # adjust inputs for run wave
@@ -931,7 +1119,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         start = self.start_inds[0]
 
         # if using GPU, will return to CPU
-        if self.backend.name == "gpu":
+        if self.backend.uses_gpu:
             A_temp = self.A_out.squeeze().get()
             E_temp = self.E_out.squeeze().get()
 
@@ -1025,7 +1213,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 raise ModuleNotFoundError(
                     "Sensitivity curve information through LISA Analysis Tools is not available. Stock option for Information matrix will not work. Please install LISA Analysis Tools (pip install lisaanalysistools)."
                 )
-            psd_func = tdi.A1TDISens.get_Sn
+            psd_func = A1TDISens.get_Sn
 
         if N is None:
             raise ValueError("N must be provided up front for Infromation Matrix.")
@@ -1059,7 +1247,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 params_up_1, parameter_transforms
             )
             self.run_wave(*params_up_1, **kwargs)
-            h_I_up_eps = self.xp.asarray([self.A, self.E]).transpose((1, 0, 2))
+            h_I_up_eps = self.AETf[:, :2].copy()
 
             # 1 eps down derivative
             # map all the parameters to 1
@@ -1070,7 +1258,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 params_down_1, parameter_transforms
             )
             self.run_wave(*params_down_1, **kwargs)
-            h_I_down_eps = self.xp.asarray([self.A, self.E]).transpose((1, 0, 2))
+            h_I_down_eps = self.AETf[:, :2].copy()
 
             # compute derivative and store
             if easy_central_difference:
@@ -1088,7 +1276,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                     params_up_2, parameter_transforms
                 )
                 self.run_wave(*params_up_2, **kwargs)
-                h_I_up_2eps = self.xp.asarray([self.A, self.E]).transpose((1, 0, 2))
+                h_I_up_2eps = self.AETf[:, :2].copy()
                 if not np.all(self.start_inds == self.start_inds[0]):
                     raise ValueError(
                         "The user should decrease steps size (eps) because the frequency bins are changing during derivative calculation, which is not allowed."
@@ -1103,7 +1291,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                     params_down_2, parameter_transforms
                 )
                 self.run_wave(*params_down_2, **kwargs)
-                h_I_down_2eps = self.xp.asarray([self.A, self.E]).transpose((1, 0, 2))
+                h_I_down_2eps = self.AETf[:, :2]
 
                 dh[:, i] = (
                     -h_I_up_2eps + h_I_down_2eps + 8 * (h_I_up_eps - h_I_down_eps)
@@ -1132,7 +1320,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 info_matrix[:, j, i] = info_matrix[:, i, j]
 
         # copy to cpu if needed
-        if self.backend.name == "gpu" and return_gpu is False:
+        if self.backend.uses_gpu and return_gpu is False:
             info_matrix = info_matrix.get()
 
         return info_matrix
@@ -1252,7 +1440,7 @@ class GBGPU(GBGPUBase):
             Tuple: New args. In the rest of the code this is ``add_args``.
 
         """
-        return ValueError(
+        raise ValueError(
             "If providing more args than the base args, must be a class derived from GBGPUBase with an adjusted 'prepare_additional_args' method."
         )
 
