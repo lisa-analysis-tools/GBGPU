@@ -975,11 +975,8 @@ class GBSignalHetComputations(FastLISAResponseParallelModule):
         Polynomial phase (df0, dfdot) costs no extra nodes at any baseline --
         cubic splines represent it exactly -- so it never enters either way.
 
-        TODO(node-law-snr): raw lnL error scales as SNR^2 x mismatch, so a
-        loud source may need a finer fit for the same lnL accuracy. The
-        0.25 yr sweep did not vary reference SNR, so there is no measured
-        anchor for an SNR axis; add one to :attr:`_NR_TIERS`' shape only
-        after sweeping it.
+        The number does not depend on the SNR of the source, although the lnL
+        error grows as SNR^2 x mismatch: see :doc:`/general/todos`.
         """
         g = self._g
         v3 = int(g.get("v3_n_nodes", 0))
@@ -2779,7 +2776,7 @@ class GBSignalHetComputations(FastLISAResponseParallelModule):
         """
         return self.chunked.get_ll_grad_wdm(*args, **kwargs)
 
-    # TODO check: keep/remove/document -- chunked delegate has no hessian_wdm; always AttributeError
+    # Raises today; kept for the gradient move. See docs/source/general/todos.rst
     def hessian_wdm(self, *args, **kwargs):
         """Forward to the delegate's ``hessian_wdm`` (which does not exist on the chunked comps)."""
         return self.chunked.hessian_wdm(*args, **kwargs)

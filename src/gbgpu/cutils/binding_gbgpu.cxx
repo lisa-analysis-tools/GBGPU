@@ -1680,7 +1680,7 @@ void gbgpu_part(nb::module_ &m) {
          "the same polyphase as get_ll over ALL Nf_active layers, emitting the "
          "complex WDM c0 at the sparse grid (c0_sparse_out) and full Nt "
          "resolution (c0_dense_out). Replaces the Python polyphase so the sig-het "
-         "reference comes from the backend. CPU-only (GPU TODO).")
+         "reference comes from the backend.")
     .def("gb_lookup_get_ll",
          &GBComputationGroupWrap::gb_lookup_get_ll,
          nb::call_guard<nb::gil_scoped_release>(),

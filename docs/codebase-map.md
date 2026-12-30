@@ -168,7 +168,7 @@ its native symbols via `self.backend.GBTDIonTheFlyWrap` /
   branch, but **no `GBGPUJaxBackend` class is registered anywhere in
   `gbgpu/__init__.py` or `gbgpu/cutils/__init__.py`**, so `force_backend="jax"`
   does not resolve for a GB comp. `GBGPUParallelModule.GPU_RECOMMENDED_WITH_JAX`
-  has no callers (TODO-tagged).
+  has no callers yet.
 
 ## 6. Cross-repo dependencies
 
@@ -220,7 +220,7 @@ its native symbols via `self.backend.GBTDIonTheFlyWrap` /
   `SOBBHComputationGroupWrapJAX` no longer exists in GBGPU). Two leftovers
   still import the removed `gbgpu.jax.sources.sobbh` and fail:
   `jax/tdi_on_the_fly.sobbh_run_wave_tdi` and
-  `jax/wrappers.SOBBHTDIonTheFlyWrapJAX` (both TODO-tagged).
+  `jax/wrappers.SOBBHTDIonTheFlyWrapJAX`.
 - **`GBGPUParallelModule` has one implementation**, `gbgpu/parallelbase.py`;
   `gbgpu/utils/parallelbase.py` re-exports it. `gbgpu.py` imports the `utils.`
   path; `gbcomps.py` / `gbsignalhetcomputations.py` import the top-level one

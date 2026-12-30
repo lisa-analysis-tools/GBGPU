@@ -2,10 +2,6 @@
 # == GBGPU project base configuration ==
 # ======================================
 
-# TODO:
-#  - check cmake_minimum_required range
-#  - check if project-specific CMake function are needed
-
 # ---- CMake related definitions ----
 cmake_minimum_required(VERSION 3.23...3.31)
 

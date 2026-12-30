@@ -611,8 +611,7 @@ class GBComputationGroup{
     // ``gb_signal_het_get_ll_*``, but over ALL ``Nf_active`` layers and at BOTH the
     // sparse grid (``c0_sparse_out``, what get_ll consumes) and full ``Nt``
     // resolution (``c0_dense_out``, what the bin-fold / fill_global need). One call
-    // per reference set; ``data_index`` selects them downstream. CPU-only (GPU TODO,
-    // like the sibling sig-het wraps).
+    // per reference set; ``data_index`` selects them downstream.
     void gb_signal_het_make_reference_wrap(
         GBTDIonTheFly *tdi_on_fly,
         cmplx  *c0_sparse_out,

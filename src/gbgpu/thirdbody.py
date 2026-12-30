@@ -415,9 +415,9 @@ class GBGPUThirdBody(GBGPUBase):
         """Determine phase difference caused by third-body.
 
         Takes a step in the integration of the orbit. In this setup,
-        the calculations can all be done in parallel because we are just
-        inverted Kepler's equation rather than integrating an ODE where
-        a serial operation is required. TODO: Check this again. Was checked in past.
+        the calculations can all be done in parallel, because Kepler's equation is
+        inverted at each time: the velocity is known at every time by itself, and no
+        step needs the one before.
         Each step is the trapezoid rule on ``2 pi f_GW(t) v_LOS(t) / c`` between
         ``t0_old`` and ``t0``.
 

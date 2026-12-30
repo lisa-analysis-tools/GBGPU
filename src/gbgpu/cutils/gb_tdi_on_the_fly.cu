@@ -1624,9 +1624,8 @@ void GBComputationGroup::gb_fd_swap_ll_wrap(
     }
 
 #ifdef __CUDACC__
-    // GPU path: TODO -- a dedicated dual-source kernel.  The CPU build is
-    // fully wired below and the GPU/CPU outputs match at the math level so
-    // adding a kernel is mechanical; deferred to keep this commit focused.
+    // There is no GPU kernel: it would need one that builds two sources at once.
+    // See docs/source/general/todos.rst
     (void) tof; (void) log2N;
     (void) d_h_add_out; (void) d_h_remove_out;
     (void) add_add_out; (void) remove_remove_out; (void) add_remove_out;
@@ -2142,8 +2141,9 @@ void GBComputationGroup::gb_wdm_het_get_fstat_ll_wrap(
 //     gb_signal_het_fill_global_in_kernel_wrap     (Stage 2b in-kernel)
 //     gb_signal_het_get_ll_grad_in_kernel_wrap     (central-diff grad)
 //
-// GPU branches are TODO (CPU fully wired). Pairs with the v2 signal-
-// het Python prototype at
+// On a GPU only the two that run on the reference and on the sparse FD
+// (make_reference and get_ll_in_kernel) have a kernel; the others throw. See
+// docs/source/general/todos.rst. Pairs with the v2 signal-het Python prototype at
 // LISAanalysistools/scripts/gb_chunked_het/gb_signal_het_wdm_v2.py.
 // ============================================================================
 
@@ -2177,7 +2177,7 @@ void GBComputationGroup::gb_wdm_het_get_fstat_ll_wrap(
 //        <h|h> = 0.5 * Re sum (B0 * r_outer + B1 * cross_drr)
 //      with r_outer / cross_drr handled differently for XYZ vs AE/AET.
 //
-// GPU branch: TODO (prints and returns; CPU fully wired).
+// CPU only: on a GPU it throws.
 // ============================================================================
 
 namespace {
@@ -2627,10 +2627,8 @@ void GBComputationGroup::gb_signal_het_get_ll_wrap(
     // GPU port deferred. CPU branch fully wired below; matches the pattern
     // of gb_fd_swap_ll_wrap.
     throw std::runtime_error(
-        "[gb_signal_het_get_ll_wrap] GPU implementation is a TODO -- the v2 signal-het CUDA "
-        "kernels are not implemented yet. Construct the Python class with "
-        "force_backend=\"cpu\" until then. (Silent zero-return previously "
-        "masqueraded as a successful call -- see the audit at GBGPU 2026-06-06.)");
+        "[gb_signal_het_get_ll_wrap] is not implemented on a GPU. Construct the Python class with "
+        "force_backend=\"cpu\".");
 #endif
 
     const int M = 2 * m_active_half_width + 1;
@@ -3519,8 +3517,7 @@ void GBComputationGroup::gb_signal_het_make_reference_wrap(
     // through L2 (~Nt*16 B, comfortably cached; the build runs once per
     // block/re-anchor, not per candidate). Devices where the full carve
     // FITS keep the historical all-shared launch, bit-for-bit.
-    //   (An earlier TODO here proposed host-side batched cuFFT as the
-    //   ceiling lift; the global-tw fallback achieves the capacity without
+    //   (The global-tw fallback achieves the capacity without
     //   restructuring the transforms, and keeps the fold/iDFT summation
     //   orders untouched. Decided BEFORE the transient allocations below so
     //   an over-budget config throws without leaking device buffers.)
@@ -3813,10 +3810,8 @@ void GBComputationGroup::gb_signal_het_fill_global_sparse_wrap(
 
 #ifdef __CUDACC__
     throw std::runtime_error(
-        "[gb_signal_het_fill_global_sparse_wrap] GPU implementation is a TODO -- the v2 signal-het CUDA "
-        "kernels are not implemented yet. Construct the Python class with "
-        "force_backend=\"cpu\" until then. (Silent zero-return previously "
-        "masqueraded as a successful call -- see the audit at GBGPU 2026-06-06.)");
+        "[gb_signal_het_fill_global_sparse_wrap] is not implemented on a GPU. Construct the Python "
+        "class with force_backend=\"cpu\".");
 #endif
 
     const int M = 2 * m_active_half_width + 1;
@@ -4037,10 +4032,8 @@ void GBComputationGroup::gb_signal_het_fill_global_in_kernel_wrap(
     gb_sighet_check_m_half(m_active_half_width);
 #ifdef __CUDACC__
     throw std::runtime_error(
-        "[gb_signal_het_fill_global_in_kernel_wrap] GPU implementation is a TODO -- the v2 signal-het CUDA "
-        "kernels are not implemented yet. Construct the Python class with "
-        "force_backend=\"cpu\" until then. (Silent zero-return previously "
-        "masqueraded as a successful call -- see the audit at GBGPU 2026-06-06.)");
+        "[gb_signal_het_fill_global_in_kernel_wrap] is not implemented on a GPU. Construct the "
+        "Python class with force_backend=\"cpu\".");
 #endif
 
     std::vector<cmplx>  X_het_raw((size_t) num_bin * nchannels * N_sparse_fd);
@@ -4127,10 +4120,8 @@ void GBComputationGroup::gb_signal_het_get_ll_grad_in_kernel_wrap(
 {
 #ifdef __CUDACC__
     throw std::runtime_error(
-        "[gb_signal_het_get_ll_grad_in_kernel_wrap] GPU implementation is a TODO -- the v2 signal-het CUDA "
-        "kernels are not implemented yet. Construct the Python class with "
-        "force_backend=\"cpu\" until then. (Silent zero-return previously "
-        "masqueraded as a successful call -- see the audit at GBGPU 2026-06-06.)");
+        "[gb_signal_het_get_ll_grad_in_kernel_wrap] is not implemented on a GPU. Construct the "
+        "Python class with force_backend=\"cpu\".");
 #endif
 
     std::vector<double> params_priv((size_t) nparams);

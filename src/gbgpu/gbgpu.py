@@ -682,7 +682,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         Raises:
             ValueError: If ``AETf`` holds only A and E (C path with ``"AE"``).
         """
-        if self.AETf.shape[1] == 2: # TODO: can this be removed?
+        if self.AETf.shape[1] == 2:
             raise ValueError("Requesting T channel when AE was generated.")
 
         return self.AETf[:, 2].T.flatten()
@@ -906,7 +906,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             ("13", "31", 0),
         ]:
 
-            # TODO: evolution of the amplitude
+            # The amplitude does not evolve: see docs/source/general/todos.rst
             arg_ij = 0.5 * fonfs[:, s, :] * (1 + kdotr[ij])
             Gs[ij] = (
                 0.25
@@ -1143,7 +1143,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         params = self._with_ref_phase(params)
 
         if N is None:
-            # TODO: G
             N = get_N(self.xp.asarray(params[:, 0]), self.xp.asarray(params[:, 1]), T, oversample=oversample)
             if self.xp.any(N == 0):
                 raise ValueError("N contains zeros.")
@@ -1199,14 +1198,12 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 num_data.append(1)
                 assert t.shape[0] == nchannels
                 data_length = t.shape[1]
-                # TODO: print("check this does not create memory issues")
                 data_minus_template_in[t_i] = t.flatten()
 
             else:
                 ntemplate, _nchannels, data_length = t.shape
                 num_data.append(ntemplate)
                 assert _nchannels == nchannels
-                # TODO: print("check this does not create memory issues")
                 
                 data_minus_template_in[t_i] = t.flatten()
 
@@ -1330,8 +1327,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 
                 else:
                     assert isinstance(start_freq_ind, self.xp.ndarray) and start_freq_ind.dtype == np.int32
-                    # TODO: fix this num_data
-                    
+                    # the same start for every GPU: see docs/source/general/todos.rst
                     start_freq_ind_tmp = start_freq_ind
                 assert len(start_freq_ind_tmp) == num_data[gpu_i]
 
@@ -1487,7 +1483,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         
         if N is None:
-            # TODO: G
             #params are different for fstat
             N = get_N(self.xp.full_like(params[:, 0], 1e-25), self.xp.asarray(params[:, 0]), T, oversample=oversample)
             if self.xp.any(N == 0):
@@ -1544,14 +1539,12 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 num_data.append(1)
                 assert t.shape[0] == nchannels
                 data_length = t.shape[1]
-                # TODO: print("check this does not create memory issues")
                 data_minus_template_in[t_i] = t.flatten()
 
             else:
                 ntemplate, _nchannels, data_length = t.shape
                 num_data.append(ntemplate)
                 assert _nchannels == nchannels
-                # TODO: print("check this does not create memory issues")
                 
                 data_minus_template_in[t_i] = t.flatten()
 
@@ -1670,7 +1663,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 
                 else:
                     assert isinstance(start_freq_ind, self.xp.ndarray) and start_freq_ind.dtype == np.int32
-                    # TODO: fix this num_data
+                    # the same start for every GPU: see docs/source/general/todos.rst
                     start_freq_ind_tmp = start_freq_ind
                 assert len(start_freq_ind_tmp) == num_data[gpu_i]
                     
@@ -1714,7 +1707,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         for gpu, inds_gpu, inputs_tmp in inputs_in:
             with self._xp_device(main_device):
                 self._xp_sync()
-                # TODO: change inside to double instead of cmplx?
                 M_mat[inds_gpu] = inputs_tmp[0][:].reshape(-1, 4, 4).real
                 N_arr[inds_gpu] = inputs_tmp[1][:].reshape(-1, 4).real
                 
@@ -1956,7 +1948,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         params = self._with_ref_phase(params)
 
         if N is None:
-            # TODO: G
             N = get_N(self.xp.asarray(params[:, 0]), self.xp.asarray(params[:, 1]), T, oversample=oversample)
             if self.xp.any(N == 0):
                 raise ValueError("N contains zeros.")
@@ -2063,7 +2054,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                     
                     else:
                         assert isinstance(start_freq_ind, self.xp.ndarray) and start_freq_ind.dtype == np.int32
-                        # TODO: fix this num_templates
+                        # the same start for every GPU: see docs/source/general/todos.rst
                         start_freq_ind_tmp = start_freq_ind
                     assert len(start_freq_ind_tmp) == num_templates[gpu_i]
                     
@@ -2261,7 +2252,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         params_remove = self._with_ref_phase(params_remove)
         
         if N is None:
-            # TODO: G
             N = get_N(self.xp.asarray(params_add[:, 0]), self.xp.asarray(params_add[:, 1]), T, oversample=oversample)
             if self.xp.any(N == 0):
                 raise ValueError("N contains zeros.")
@@ -2317,14 +2307,12 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 num_data.append(1)
                 assert t.shape[0] == nchannels
                 data_length = t.shape[1]
-                # TODO: print("check this does not create memory issues")
                 data_minus_template_in[t_i] = t.flatten()
 
             else:
                 ntemplate, _nchannels, data_length = t.shape
                 num_data.append(ntemplate)
                 assert _nchannels == nchannels
-                # TODO: print("check this does not create memory issues")
                 
                 data_minus_template_in[t_i] = t.flatten()
 
@@ -2439,7 +2427,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                     
                     else:
                         assert isinstance(start_freq_ind, self.xp.ndarray) and start_freq_ind.dtype == np.int32
-                        # TODO: fix this num_data
+                        # the same start for every GPU: see docs/source/general/todos.rst
                         start_freq_ind_tmp = start_freq_ind
                     assert len(start_freq_ind_tmp) == num_data[gpu_i]
 
@@ -3025,8 +3013,8 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
                         dh[:, i] = (-h_I_up_2eps + h_I_down_2eps + 8.0 * (h_I_up_eps - h_I_down_eps)) / (12.0 * eps)
 
-                # TODO: Possibly add a check for scenario where \pm 2\epsilon is outside of freq band?
-                
+                # Steps that leave the band are not caught: see docs/source/general/todos.rst
+
                 # compute Information matrix via inner products
                 if tdi_channel_setup == "XYZ":
                     # dh shape = [num_bins, num_derivs, 3, N]
