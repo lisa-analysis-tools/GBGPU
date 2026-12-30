@@ -36,8 +36,8 @@ endif()
 # lisa-on-gpu/src/fastlisaresponse/cutils/CMakeLists.txt does it.
 execute_process(
   COMMAND "${Python_EXECUTABLE}" -c "if True:
-    import gpubackendtools
-    print(gpubackendtools.__file__.split('__init__.py')[0] + 'cutils')"
+    import importlib.util, os
+    print(os.path.join(os.path.dirname(importlib.util.find_spec('gpubackendtools').origin), 'cutils'))"
   OUTPUT_VARIABLE GBT_CUTILS
   OUTPUT_STRIP_TRAILING_WHITESPACE)
 
@@ -47,10 +47,11 @@ execute_process(
 # directly, which guarantees Detector.cu/.hpp + global.hpp are version-
 # matched with the lisaanalysistools build-system dependency declared in
 # this repo's pyproject.toml.
+# (found without importing it, which would need everything that the package needs)
 execute_process(
   COMMAND "${Python_EXECUTABLE}" -c "if True:
-    import lisatools
-    print(lisatools.__file__.split('__init__.py')[0] + 'cutils')"
+    import importlib.util, os
+    print(os.path.join(os.path.dirname(importlib.util.find_spec('lisatools').origin), 'cutils'))"
   OUTPUT_VARIABLE LISATOOLS_CUTILS
   OUTPUT_STRIP_TRAILING_WHITESPACE)
 
