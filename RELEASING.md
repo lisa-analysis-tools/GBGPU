@@ -12,11 +12,11 @@ releases must not contain a digit: the version is counted from the nearest tag t
 | `gbgpu` | wheels for Python 3.12 to 3.14 on Linux x86-64, Linux arm64 and macOS arm64 (15 or later); the source distribution |
 | `gbgpu-cuda12x`, `gbgpu-cuda13x` | wheels for Python 3.12 to 3.14 on Linux x86-64; each requires exactly the same version of `gbgpu`, CuPy, and the matching plug-ins of `lisaanalysistools` and `gpubackendtools` |
 
-The wheels contain the older frequency-domain kernels (`GBGPU_WITH_SHAREDMEM`, on by default). On a GPU
-these are compiled with NVIDIA's cuFFTDx, which the build downloads under NVIDIA's licence for the
-MathDx libraries. Releases up to 1.2.4 did not contain them. To leave them out of the plug-ins, add
-`cmake.define.GBGPU_WITH_SHAREDMEM=OFF` to `CIBW_CONFIG_SETTINGS` of the job `cuda`; `GBGPU.get_ll` and
-the other functions that use them then raise an error on a GPU.
+The CPU wheels contain the older frequency-domain kernels (`GBGPU_WITH_SHAREDMEM`), which
+`GBGPU.get_ll`, `get_fstat_ll` and `generate_global_template` use. The plug-ins do not, as in all
+releases up to 1.2.4: on a GPU these kernels are compiled with NVIDIA's cuFFTDx, and whether its licence
+allows us to pass on the result has to be settled first. The functions raise an error on a GPU. To
+include the kernels, set `older_kernels` to `ON` in the job `cuda`.
 
 ## Order
 
