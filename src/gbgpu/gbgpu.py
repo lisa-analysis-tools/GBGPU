@@ -323,6 +323,14 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         (FastGB) and Robson et al. 2018 (third body)."""
         return zenodo + cornish_fastb + robson_triple
 
+    def _with_ref_phase(self, params):
+        """``params``, or with :attr:`flip_ref_phase` a copy with ``phi0`` (column 4) negated."""
+        if not self.flip_ref_phase:
+            return params
+        params = params.copy()
+        params[:, 4] = -params[:, 4]
+        return params
+
     def run_wave(
         self,
         amp,
@@ -1123,9 +1131,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             AssertionError: For index arrays that are not int32 or inconsistent shapes.
 
         Warning:
-            With ``flip_ref_phase=True`` the ``phi0`` column of the CALLER's ``params`` is
-            negated in place on every call. A ``ValueError`` raised by the kernel drops into
-            ``breakpoint()``.
+            A ``ValueError`` raised by the kernel drops into ``breakpoint()``.
         """
         if self.d_d is None:
             raise ValueError(
@@ -1142,9 +1148,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         self.num_bin = num_bin = params.shape[0]
         
-        if self.flip_ref_phase:
-            # if matching jaxgb, then we need to input - phi0
-            params[:, 4] = -params[:, 4]
+        params = self._with_ref_phase(params)
 
         if N is None:
             # TODO: G
@@ -1477,8 +1481,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             AssertionError: For index arrays that are not int32 or inconsistent shapes.
 
         Warning:
-            With ``flip_ref_phase=True`` this method negates column 4 of the caller's
-            ``params`` in place, which in this 5-column layout is ``beta``, not ``phi0``.
             A ``ValueError`` raised by the kernel drops into ``breakpoint()``.
         """
         if num_per_gpu is not None:
@@ -1491,9 +1493,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         self.num_bin = num_bin = params.shape[0]
 
-        if self.flip_ref_phase:
-            # if matching jaxgb, then we need to input - phi0
-            params[:, 4] = -params[:, 4]
         
         if N is None:
             # TODO: G
@@ -2184,10 +2183,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             AssertionError: For a non-int32 ``group_index``, non-float64 ``factors`` or
                 inconsistent shapes.
 
-        Warning:
-            With ``flip_ref_phase=True`` the ``phi0`` column of the caller's ``params`` is
-            negated in place.
-
         Example:
             .. code-block:: python
 
@@ -2214,9 +2209,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         self.num_bin = num_bin = params.shape[0]
 
-        if self.flip_ref_phase:
-            # if matching jaxgb, then we need to input - phi0
-            params[:, 4] = -params[:, 4]
+        params = self._with_ref_phase(params)
 
         if N is None:
             # TODO: G
@@ -2590,8 +2583,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             KeyError: For an unknown ``window``.
 
         Warning:
-            With ``flip_ref_phase=True`` the ``phi0`` column of BOTH caller arrays is negated
-            in place. A ``ValueError`` raised by the kernel drops into ``breakpoint()``.
+            A ``ValueError`` raised by the kernel drops into ``breakpoint()``.
         """
         if num_per_gpu is not None:
             raise NotImplementedError("Need to check this.")
@@ -2603,10 +2595,8 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         self.num_bin = num_bin = params_add.shape[0]
         
-        if self.flip_ref_phase:
-            # if matching jaxgb, then we need to input - phi0
-            params_add[:, 4] = -params_add[:, 4]
-            params_remove[:, 4] = -params_remove[:, 4]
+        params_add = self._with_ref_phase(params_add)
+        params_remove = self._with_ref_phase(params_remove)
         
         if N is None:
             # TODO: G
@@ -3119,16 +3109,12 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         Warning:
             The psd rows are sliced from bin ``int(f0 * T) - N / 2`` (truncation) while
-            :meth:`run_wave` starts the template at ``rint(f0 * T) - N / 2``. With
-            ``flip_ref_phase=True`` the caller's ``phi0`` column is negated in place.
+            :meth:`run_wave` starts the template at ``rint(f0 * T) - N / 2``.
         """
         params = self.xp.atleast_2d(params)
         self.num_bin = num_bin = params.shape[0]
         num_params = params.shape[1]
 
-        if self.flip_ref_phase:
-            # if matching jaxgb, then we need to input - phi0
-            params[:, 4] = -params[:, 4]
         
         if parameter_transforms is not None:
             phys_base = self._apply_parameter_transforms(params.T.copy(), parameter_transforms).T
@@ -3198,6 +3184,11 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                     eps_scaled[:, idx_8] = -eps  # Theta = pi/2 - Beta logic
 
             phys_base[:, 8] = np.pi / 2.0 - phys_base[:, 8]
+
+            if self.flip_ref_phase:
+                # The kernel works with -phi0, so a step up in phi0 is a step down there.
+                phys_base[:, 4] = -phys_base[:, 4]
+                eps_scaled[:, inds == 4] *= -1.0
             
             if isinstance(psd, self.xp.ndarray):
                 psd_in = [psd.astype(self.xp.complex128)]

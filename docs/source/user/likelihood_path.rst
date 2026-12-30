@@ -85,15 +85,12 @@ builds its ``L1Orbits`` with ``frame="icrs"``, so ``lam`` is the right ascension
 ``convert_to_ra_dec=True`` is the deprecated ecliptic -> ICRS conversion of the sky columns;
 the :class:`~gbgpu.gblookupcomputations.GBLookupComputations` methods refuse it.
 
-The FastGB templates of :class:`~gbgpu.gbgpu.GBGPU` carry ``exp(+i phi0)``, the opposite of
-the LDC / JaxGB convention of the LAT analysis side, which the chunked-heterodyne kernels
-follow. ``GBGPU(flip_ref_phase=True)`` negates ``phi0``: :meth:`~gbgpu.gbgpu.GBGPUBase.run_wave`
-negates a copy, while :meth:`~gbgpu.gbgpu.GBGPUBase.get_ll`,
-:meth:`~gbgpu.gbgpu.GBGPUBase.get_fstat_ll` (where that column is ``beta``),
-:meth:`~gbgpu.gbgpu.GBGPUBase.swap_likelihood_difference`,
-:meth:`~gbgpu.gbgpu.GBGPUBase.generate_global_template` and
-:meth:`~gbgpu.gbgpu.GBGPUBase.information_matrix` negate column 4 of the caller's
-``params`` array in place. No global-fit caller sets it.
+The templates of :class:`~gbgpu.gbgpu.GBGPU` carry ``exp(+i phi0)``. The LDC version of FastGB,
+JaxGB and the chunked-heterodyne kernels carry ``exp(-i phi0)``. So with the same parameters the
+phase of the two differs, and for a face-on binary (``iota = 0``) the combination that matters is
+``phi0 + 2 psi`` in :class:`~gbgpu.gbgpu.GBGPU` and ``phi0 - 2 psi`` in the others. To compare
+them, use ``GBGPU(flip_ref_phase=True)``, which takes ``phi0`` in the LDC convention in every method.
+The arrays that you pass are not changed. No global-fit caller sets it.
 
 Choosing the backend
 --------------------
