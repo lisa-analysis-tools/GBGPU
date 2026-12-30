@@ -90,7 +90,8 @@ endif()
 if(NOT DEFINED GBT_LAPACKE_EXTRA_LIBS)
   set(GBT_LAPACKE_EXTRA_LIBS "")
 endif()
-if(GBGPU_WITH_CPU OR GBGPU_WITH_GPU)
+# Only the CPU build uses LAPACK: on a GPU, Interpolate.cu calls cuSPARSE.
+if(GBGPU_WITH_CPU)
   enable_language(Fortran)
   get_lapacke()
 endif()
@@ -284,45 +285,18 @@ if(GBGPU_WITH_GPU AND GBGPU_WITH_SHAREDMEM)
   # sole `#include <cufftdx.hpp>` in the repo. With
   # -DGBGPU_WITH_SHAREDMEM=OFF the build needs no network access here.
 
+  # cuFFTDx is header-only, and its headers are the same in the archives for
+  # CUDA 12 and CUDA 13.
+  set(MATHDX_ROOT "${CMAKE_CURRENT_BINARY_DIR}/nvidia-mathdx-25.06.1")
   file(DOWNLOAD
-      "https://developer.nvidia.com/downloads/compute/cuFFTDx/redist/cuFFTDx/cuda12/nvidia-mathdx-25.06.1-cuda12.tar.gz" # The URL of the file to download
-      "./src/gbgpu/cutils/nvidia-mathdx-25.06.1-cuda12.tar.gz" # The local path to save the file
-      INACTIVITY_TIMEOUT 10 # Optional: Terminate after 10 seconds of inactivity
-      # TIMEOUT 30 # Optional: Terminate after 30 seconds total
-      STATUS download_status # Optional: Store download status in a variable
-      # LOG download_log # Optional: Store a log of the operation in a variable
-      # SHOW_PROGRESS # Optional: Display progress information
-  )
-
-  execute_process(COMMAND tar -xzf "./src/gbgpu/cutils/nvidia-mathdx-25.06.1-cuda12.tar.gz" -C "./src/gbgpu/cutils/")
-  # Define variables for clarity (optional)
-  # set(ARCHIVE_FILE "./src/gbgpu/cutils/nvidia-mathdx-25.06.1-cuda12.tar.gz")
-  # set(EXTRACT_DIR "./src/gbgpu/cutils/") # extract to cutils directory
-
-  # # Create the extraction directory if it doesn't exist
-  # file(MAKE_DIRECTORY "${EXTRACT_DIR}")
-
-  # # Execute the tar command to extract the archive
-  # execute_process(
-  #     COMMAND tar xzf "${ARCHIVE_FILE}"
-  #     WORKING_DIRECTORY "${EXTRACT_DIR}"
-  #     RESULT_VARIABLE TAR_RESULT
-  #     OUTPUT_VARIABLE TAR_OUTPUT
-  #     ERROR_VARIABLE TAR_ERROR
-  # )
-
-  # # Optional: Check for errors
-  # if(NOT TAR_RESULT EQUAL 0)
-  #     message(FATAL_ERROR "Failed to extract archive: ${TAR_ERROR}")
-  # endif()
-  message(STATUS "CMAKE_CURRENT_SOURCE_DIR: ${CMAKE_CURRENT_SOURCE_DIR}")
-  list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/nvidia-mathdx-25.06.1/nvidia/mathdx/25.06/lib/cmake")
-  set(CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/nvidia-mathdx-25.06.1/nvidia/mathdx/25.06/lib/cmake/" "${CMAKE_PREFIX_PATH}")
+    "https://developer.nvidia.com/downloads/compute/cuFFTDx/redist/cuFFTDx/cuda12/nvidia-mathdx-25.06.1-cuda12.tar.gz"
+    "${MATHDX_ROOT}.tar.gz"
+    INACTIVITY_TIMEOUT 60
+    EXPECTED_HASH SHA256=d4952f6e1a7864d29d9ec4e01c21628d84086e941cf4a3da2df1e11ba5f13f84)
+  file(ARCHIVE_EXTRACT INPUT "${MATHDX_ROOT}.tar.gz" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
   set(mathdx_cufftdx_DISABLE_CUTLASS TRUE)
-  #set(cufftdx_ROOT "./src/gbgpu/cutils/nvidia-mathdx-25.06.1/nvidia/mathdx/25.06/")
-  #find_package(cufftdx REQUIRED CONFIG)
-  set(mathdx_DIR "${CMAKE_CURRENT_SOURCE_DIR}/nvidia-mathdx-25.06.1/nvidia/mathdx/25.06/lib/cmake/mathdx")
-  find_package(mathdx REQUIRED COMPONENTS cufftdx CONFIG PATHS "${CMAKE_CURRENT_SOURCE_DIR}/nvidia-mathdx-25.06.1/nvidia/mathdx/25.06/")
+  set(mathdx_DIR "${MATHDX_ROOT}/nvidia/mathdx/25.06/lib/cmake/mathdx")
+  find_package(mathdx REQUIRED COMPONENTS cufftdx CONFIG)
 endif()
 
 
@@ -373,8 +347,6 @@ if(GBGPU_WITH_CPU)
                                        global.hpp Detector.hpp
                                        global.h
                                        common.hpp fp16_common.hpp)
-  install(TARGETS gbgpu_cpu_cgbgpu
-          LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/python${PYTHON_VERSION_MAJOR}.${PYTHON_VERSION_MINOR}/site-packages/gbgpu)
 endif()
 
 if(GBGPU_WITH_GPU)
@@ -399,15 +371,13 @@ if(GBGPU_WITH_GPU)
   target_include_directories(gbgpu_gpu_cgbgpu PRIVATE
     "${LISATOOLS_CUTILS}"
     "${GBT_CUTILS}"
-    "${GBT_LAPACKE_INCLUDE_DIR}" # lapacke.h (for Interpolate.cu's tridiagonal solver)
   )
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_ARCHITECTURES ${GBGPU_CUDA_ARCH})
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_SEPARABLE_COMPILATION ON)
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY POSITION_INDEPENDENT_CODE ON)
   target_link_libraries(gbgpu_gpu_cgbgpu PUBLIC CUDA::cudart CUDA::cublas
-      CUDA::cusparse ${GBGPU_SHAREDMEM_GPU_LIBS}
-      ${GBT_LAPACKE_LIBS} ${GBT_LAPACKE_EXTRA_LIBS})
+      CUDA::cusparse ${GBGPU_SHAREDMEM_GPU_LIBS})
   # NB: cuda_complex.hpp deliberately omitted -- pulled transitively via
   # ${GBT_CUTILS}/gbt_global.h (GPUBackendTools owns the canonical copy).
   target_sources(gbgpu_gpu_cgbgpu PUBLIC FILE_SET HEADERS FILES
@@ -416,8 +386,6 @@ if(GBGPU_WITH_GPU)
                                        global.hpp Detector.hpp
                                        global.h
                                        common.hpp fp16_common.hpp)
-  install(TARGETS gbgpu_gpu_cgbgpu
-          LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/python${PYTHON_VERSION_MAJOR}.${PYTHON_VERSION_MINOR}/site-packages/gbgpu)
 endif()
 
 
