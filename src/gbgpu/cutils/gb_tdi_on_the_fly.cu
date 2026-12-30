@@ -8480,8 +8480,16 @@ static void gb_lookup_score_one_source(const GBLookupArgs &a, GBTDIonTheFly *tof
 
 
 #ifdef __CUDACC__
+// Blocks per multiprocessor that the compiler makes room for. With 4 blocks of 128 threads
+// each thread has 128 registers. For the V100, Turing and A100 GPUs the response function
+// that this kernel calls needs up to 138, and the linker refuses; 3 blocks leave 168.
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 860)
+#define GB_LOOKUP_MIN_BLOCKS 3
+#else
+#define GB_LOOKUP_MIN_BLOCKS 4
+#endif
 template <int Mode>
-__global__ __launch_bounds__(NUM_THREADS_HERE, 4)
+__global__ __launch_bounds__(NUM_THREADS_HERE, GB_LOOKUP_MIN_BLOCKS)
 void gb_lookup_get_ll_kernel(Orbits orbits_val, GBTDIConfigPOD tdi_pod,
                              double T_val, double t_ref_val, GBLookupArgs a)
 {
