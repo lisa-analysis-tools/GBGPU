@@ -420,7 +420,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             ``num_bin`` and ``df = 1 / T``. The C path instead sets ``start_inds`` from the
             kernel and ONE of ``XYZf`` (``tdi_channel_setup="XYZ"``) or ``AETf``
             (``"AE"`` / ``"AET"``), shape ``(num_bin, nchannels, N)`` with
-            ``nchannels = 2`` for ``"AE"``; it stops in ``breakpoint()`` for an empty batch.
+            ``nchannels = 2`` for ``"AE"``; it raises ``ValueError`` for an empty batch.
 
         Example:
             .. code-block:: python
@@ -550,7 +550,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             response_out = self.xp.ones((self.num_bin * nchannels * int(N),), dtype=complex)
             _start_inds = self.xp.zeros((self.num_bin,), dtype=np.int32)
             if self.num_bin == 0:
-                breakpoint()
+                raise ValueError("There are no binaries to generate.")
                         
             tuple_in = (
                 response_out,
@@ -1129,9 +1129,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             NotImplementedError: If ``num_per_gpu`` is given.
             KeyError: For an unknown ``window``.
             AssertionError: For index arrays that are not int32 or inconsistent shapes.
-
-        Warning:
-            A ``ValueError`` raised by the kernel drops into ``breakpoint()``.
         """
         if self.d_d is None:
             raise ValueError(
@@ -1372,14 +1369,10 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 
                 # self.xp.cuda.runtime.deviceSynchronize()
 
-                # for testing
-                try:
-                    self._xp_sync()
-                    self.backend.sharedmem.SharedMemoryLikeComp_wrap(*tuple_in)
-                    inputs_in.append([gpu, inds_here, tuple_in])
-                    self._xp_sync()
-                except ValueError:
-                    breakpoint()
+                self._xp_sync()
+                self.backend.sharedmem.SharedMemoryLikeComp_wrap(*tuple_in)
+                inputs_in.append([gpu, inds_here, tuple_in])
+                self._xp_sync()
 
         for gpu, inds_gpu, inputs_tmp in inputs_in:
             with self._xp_device(gpu):
@@ -1486,9 +1479,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             ValueError: If an automatic ``N`` is zero.
             KeyError: For an unknown ``window``.
             AssertionError: For index arrays that are not int32 or inconsistent shapes.
-
-        Warning:
-            A ``ValueError`` raised by the kernel drops into ``breakpoint()``.
         """
         if num_per_gpu is not None:
             raise NotImplementedError("Need to check this.")
@@ -1717,14 +1707,10 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 
                 # self.xp.cuda.runtime.deviceSynchronize()
 
-                # for testing
-                try:
-                    self._xp_sync()
-                    self.backend.sharedmem.SharedMemoryFstatLikeComp_wrap(*tuple_in)
-                    inputs_in.append([gpu, inds_here, tuple_in])
-                    self._xp_sync()
-                except ValueError:
-                    breakpoint()
+                self._xp_sync()
+                self.backend.sharedmem.SharedMemoryFstatLikeComp_wrap(*tuple_in)
+                inputs_in.append([gpu, inds_here, tuple_in])
+                self._xp_sync()
 
         for gpu, inds_gpu, inputs_tmp in inputs_in:
             with self._xp_device(gpu):
@@ -2161,8 +2147,8 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 Default ``0``.
             use_c_implementation (bool, optional): Ignored.
             N (int or xp.ndarray, optional): Template length, one int or ``(num_bin,)``.
-                Default ``None`` uses :func:`gbgpu.utils.utility.get_N` (stops in
-                ``breakpoint()`` if a value is zero).
+                Default ``None`` uses :func:`gbgpu.utils.utility.get_N` (raises
+                ``ValueError`` if a value is zero).
             T (float, optional): Observation time [s]; must be a ``float`` on the GPU branch.
                 Default ``4 * YRSID_SI``.
             dt (float, optional): Sampling cadence [s]; must be a ``float`` on the GPU
@@ -2222,7 +2208,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             # TODO: G
             N = get_N(self.xp.asarray(params[:, 0]), self.xp.asarray(params[:, 1]), T, oversample=oversample)
             if self.xp.any(N == 0):
-                breakpoint()
+                raise ValueError("N contains zeros.")
         else:
             if isinstance(N, self.xp.ndarray):
                 assert params.shape[0] == N.shape[0]
@@ -2350,14 +2336,10 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                         )
                     )
 
-                    # for testing
-                    try:
-                        self._xp_sync()
-                        self.backend.sharedmem.SharedMemoryGenerateGlobal_wrap(*tuple_in)
-                        inputs_in.append([gpu, tuple_in])
-                        self._xp_sync()
-                    except ValueError:
-                        breakpoint()
+                    self._xp_sync()
+                    self.backend.sharedmem.SharedMemoryGenerateGlobal_wrap(*tuple_in)
+                    inputs_in.append([gpu, tuple_in])
+                    self._xp_sync()
   
             for gpu, inputs_tmp in inputs_in:
                 with self.xp.cuda.Device(gpu):
@@ -2588,9 +2570,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             NotImplementedError: If ``gpus`` is ``None`` or ``num_per_gpu`` is given.
             ValueError: If an automatic ``N`` is zero.
             KeyError: For an unknown ``window``.
-
-        Warning:
-            A ``ValueError`` raised by the kernel drops into ``breakpoint()``.
         """
         if num_per_gpu is not None:
             raise NotImplementedError("Need to check this.")
@@ -2823,14 +2802,10 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                   
                     # self.xp.cuda.runtime.deviceSynchronize()
                     
-                    # for testing
-                    try:
-                        self._xp_sync()
-                        self.backend.sharedmem.SharedMemorySwapLikeComp_wrap(*tuple_in)
-                        inputs_in.append([gpu, inds_here, tuple_in])
-                        self._xp_sync()
-                    except ValueError:
-                        breakpoint()
+                    self._xp_sync()
+                    self.backend.sharedmem.SharedMemorySwapLikeComp_wrap(*tuple_in)
+                    inputs_in.append([gpu, inds_here, tuple_in])
+                    self._xp_sync()
   
             for gpu, inds_gpu, inputs_tmp in inputs_in:
                 with self.xp.cuda.Device(gpu):
@@ -3131,7 +3106,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         if N is None:
             N = get_N(self.xp.asarray(phys_base[:, 0]), self.xp.asarray(phys_base[:, 1]), T, oversample=oversample)
             if self.xp.any(N == 0):
-                breakpoint()
+                raise ValueError("N contains zeros.")
         else:
             if isinstance(N, self.xp.ndarray):
                 assert phys_base.shape[0] == N.shape[0]
