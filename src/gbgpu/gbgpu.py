@@ -2964,11 +2964,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         Raises:
             ValueError: If ``T`` exceeds ``orbits.t_base.max()``, or from :meth:`run_wave`.
-
-        Warning:
-            The host copy tests ``backend.name == "gpu"``, which no GBGPU backend name
-            matches (they are ``gbgpu_cuda*``), so on a CUDA backend the CuPy template is
-            assigned into a NumPy array and fails. Use a CPU backend.
         """
 
         # get binspacing
@@ -3003,7 +2998,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         start = self.start_inds[0]
 
         # if using GPU, will return to CPU
-        if self.backend.name == "gpu":
+        if self.xp is not np:
             A_temp = self.A_out.squeeze().get()
             E_temp = self.E_out.squeeze().get()
 
@@ -3124,8 +3119,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 ``window`` is ``None`` and ``window_alpha != 0``.
 
         Warning:
-            The host copy tests ``backend.name == "gpu"``, which no GBGPU backend matches, so
-            the result always stays on the backend (cupy on GPU) whatever ``return_cupy``.
             The psd rows are sliced from bin ``int(f0 * T) - N / 2`` (truncation) while
             :meth:`run_wave` starts the template at ``rint(f0 * T) - N / 2``. With
             ``flip_ref_phase=True`` the caller's ``phi0`` column is negated in place.
@@ -3292,7 +3285,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             self.xp.cuda.runtime.setDevice(main_device)
             self.xp.cuda.runtime.deviceSynchronize()
 
-            if self.backend.name == "gpu" and not return_cupy:
+            if self.xp is not np and not return_cupy:
                 info_matrix = info_matrix.get()
 
             return info_matrix
@@ -3406,7 +3399,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                         "bick,bjck,bck->bij", dh.conj(), dh, inv_psd
                     ).real
 
-            if self.backend.name == "gpu" and not return_cupy:
+            if self.xp is not np and not return_cupy:
                 info_matrix = info_matrix.get()
 
             return info_matrix
@@ -3673,7 +3666,7 @@ class GBGPU(GBGPUBase):
             a ``ValueError`` instance; unpacking it later in :meth:`run_wave` raises
             ``TypeError``.
         """
-        return ValueError(
+        raise ValueError(
             "If providing more args than the base args, must be a class derived from GBGPUBase with an adjusted 'prepare_additional_args' method."
         )
 
