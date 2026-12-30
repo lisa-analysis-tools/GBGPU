@@ -59,7 +59,7 @@ jobs:
       - name: Install LAPACK
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q gfortran liblapacke-dev pkg-config
+          sudo apt-get install -y -q gfortran liblapacke-dev pkg-config time
       - name: Build the family
         run: |
           git -C GBGPU checkout -q -B dev   # the name install.sh checks out
@@ -72,4 +72,12 @@ jobs:
           done
           python -c 'import lisatools, eryn, bbhx, gbgpu, gpubackendtools; print("all import OK")'
       - name: Run the tests
-        run: cd GBGPU && python -W ignore -m pytest -q -rfEs --durations=10 tests
+        # One process per file: together they take more memory than the machine has.
+        run: |
+          cd GBGPU
+          failed=""
+          for file in tests/test_*.py; do
+            echo "== $file"
+            /usr/bin/time -f '%M kB, %E' python -W ignore -m pytest -q -rfEs "$file" || failed="$failed $file"
+          done
+          if [ -n "$failed" ]; then echo "Failed:$failed"; exit 1; fi
