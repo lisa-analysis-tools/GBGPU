@@ -121,6 +121,7 @@ The user-facing write-up is `docs/source/user/likelihood_path.rst`.
   GPU configure with it OFF needs **no network access** and compiles
   substantially faster. `LISAanalysistools/install.sh` builds the dev stack
   with `OFF` by default (its `GBGPU_WITH_SHAREDMEM` variable).
+  The wheels on PyPI are built with it ON (`.github/workflows/publish.yml`, `RELEASING.md`).
 
   ```sh
   pip install -e . --config-settings=cmake.define.GBGPU_WITH_SHAREDMEM=OFF
