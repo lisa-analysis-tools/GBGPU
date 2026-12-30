@@ -709,10 +709,11 @@ class GBLookupWDMComputations(_gbwdm_base()):
         """
         if convert_to_ra_dec is None:
             convert_to_ra_dec = bool(getattr(self, "convert_to_ra_dec", False))
-        x = self.xp.asarray(self.xp.atleast_2d(params), dtype=float).copy()
+        x = self.xp.asarray(self.xp.atleast_2d(params), dtype=float)
         if convert_to_ra_dec:
             from lisatools.response.directresponse import ecliptic_to_icrs
 
+            x = x.copy()
             lam, beta = ecliptic_to_icrs(x[:, -2].copy(), x[:, -1].copy())
             x[:, -2], x[:, -1] = lam, beta
         wdm_holder = self._as_wdm_holder(wdm_holder)
