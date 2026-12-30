@@ -1272,6 +1272,13 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 assert _nchannels == nchannels
             # print("check this does not create memory issues")
         
+        if 0 in num_data or 0 in num_psd:
+            raise ValueError(
+                f"An array of data or psd is shorter than {nchannels} channels of "
+                f"{data_length} frequencies. A list holds one array per GPU, not one per "
+                "channel; stack the channels into one array."
+            )
+
         # initialize Likelihood terms <d|h> and <h|h>
         d_h = self.xp.zeros(self.num_bin, dtype=self.xp.complex128)
         h_h = self.xp.zeros(self.num_bin, dtype=self.xp.complex128)
