@@ -1,7 +1,8 @@
 [build-system]
 requires = [
   "numpy",
-  "lisaanalysistools>=1.0.17",
+  "gpubackendtools>=0.2.0b1",
+  "lisaanalysistools>=2.0.0b1,<2.1",
   "scikit_build_core",
 # nanobind is pinned EXACTLY (sprint-wide invariant, see LAT
 # constraints/sprint.txt): cross-wheel nanobind type sharing (OrbitsWrap,
@@ -24,10 +25,10 @@ readme = "README.md"
 requires-python = ">= 3.12"
 
 dependencies = [
-  "lisaanalysistools>=1.0.17",
+  "lisaanalysistools>=2.0.0b1,<2.1",
   "h5py",
   "matplotlib",
-  "gpubackendtools",
+  "gpubackendtools>=0.2.0b1",
   "jsonschema",                            # To validate content of file registry
   "lisaconstants==2.0.2",  # pinned like LAT: lisaconstants_values.h is generated from it
   "multispline",
@@ -57,11 +58,9 @@ classifiers = [
   "Natural Language :: English",
   "Programming Language :: C++",
   "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.9",
-  "Programming Language :: Python :: 3.10",
-  "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
 ]
 
 dynamic = [ "version" ]
@@ -78,11 +77,9 @@ optional-dependencies.doc = [
   "sphinx-tippy",
 ]
 
+# Never add "lisatools" here: on PyPI that is another project, which installs over lisaanalysistools.
 optional-dependencies.sampling = [
   "eryn",
-  "fastlisaresponse",
-  "lisaanalysistools",
-  "lisatools",
 ]
 
 optional-dependencies.testing = [
@@ -134,7 +131,7 @@ wheel.exclude = [
 ]
 
 [tool.pyproject-fmt]
-max_supported_python = "3.13"
+max_supported_python = "3.14"
 
 [tool.coverage]
 paths.source = [
