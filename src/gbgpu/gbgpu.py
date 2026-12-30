@@ -323,6 +323,14 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         (FastGB) and Robson et al. 2018 (third body)."""
         return zenodo + cornish_fastb + robson_triple
 
+    def _with_ref_phase(self, params):
+        """``params``, or with :attr:`flip_ref_phase` a copy with ``phi0`` (column 4) negated."""
+        if not self.flip_ref_phase:
+            return params
+        params = params.copy()
+        params[:, 4] = -params[:, 4]
+        return params
+
     def run_wave(
         self,
         amp,
@@ -401,11 +409,10 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         Raises:
             ValueError: If ``[t0_abs, t0_abs + T]`` exceeds the orbit time range
-                (``orbits.sc_t_base`` when present, else ``orbits.t_base``).
+                (``orbits.sc_t_base`` when present, else ``orbits.t_base``), or if
+                ``*args`` is non-empty on :class:`GBGPU`, which has no extra parameters.
             KeyError: For an unknown ``window``.
             AssertionError: If ``window`` is ``None`` and ``window_alpha != 0``.
-            TypeError: If ``*args`` is non-empty on :class:`GBGPU`, whose
-                ``prepare_additional_args`` returns (does not raise) a ``ValueError``.
 
         Note:
             Attributes set: ``XYZf`` and ``AETf``, complex ``xp`` arrays of shape
@@ -413,7 +420,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             ``num_bin`` and ``df = 1 / T``. The C path instead sets ``start_inds`` from the
             kernel and ONE of ``XYZf`` (``tdi_channel_setup="XYZ"``) or ``AETf``
             (``"AE"`` / ``"AET"``), shape ``(num_bin, nchannels, N)`` with
-            ``nchannels = 2`` for ``"AE"``; it stops in ``breakpoint()`` for an empty batch.
+            ``nchannels = 2`` for ``"AE"``; it raises ``ValueError`` for an empty batch.
 
         Example:
             .. code-block:: python
@@ -543,7 +550,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             response_out = self.xp.ones((self.num_bin * nchannels * int(N),), dtype=complex)
             _start_inds = self.xp.zeros((self.num_bin,), dtype=np.int32)
             if self.num_bin == 0:
-                breakpoint()
+                raise ValueError("There are no binaries to generate.")
                         
             tuple_in = (
                 response_out,
@@ -1122,11 +1129,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             NotImplementedError: If ``num_per_gpu`` is given.
             KeyError: For an unknown ``window``.
             AssertionError: For index arrays that are not int32 or inconsistent shapes.
-
-        Warning:
-            With ``flip_ref_phase=True`` the ``phi0`` column of the CALLER's ``params`` is
-            negated in place on every call. A ``ValueError`` raised by the kernel drops into
-            ``breakpoint()``.
         """
         if self.d_d is None:
             raise ValueError(
@@ -1143,9 +1145,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         self.num_bin = num_bin = params.shape[0]
         
-        if self.flip_ref_phase:
-            # if matching jaxgb, then we need to input - phi0
-            params[:, 4] = -params[:, 4]
+        params = self._with_ref_phase(params)
 
         if N is None:
             # TODO: G
@@ -1269,6 +1269,13 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 assert _nchannels == nchannels
             # print("check this does not create memory issues")
         
+        if 0 in num_data or 0 in num_psd:
+            raise ValueError(
+                f"An array of data or psd is shorter than {nchannels} channels of "
+                f"{data_length} frequencies. A list holds one array per GPU, not one per "
+                "channel; stack the channels into one array."
+            )
+
         # initialize Likelihood terms <d|h> and <h|h>
         d_h = self.xp.zeros(self.num_bin, dtype=self.xp.complex128)
         h_h = self.xp.zeros(self.num_bin, dtype=self.xp.complex128)
@@ -1362,14 +1369,10 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 
                 # self.xp.cuda.runtime.deviceSynchronize()
 
-                # for testing
-                try:
-                    self._xp_sync()
-                    self.backend.sharedmem.SharedMemoryLikeComp_wrap(*tuple_in)
-                    inputs_in.append([gpu, inds_here, tuple_in])
-                    self._xp_sync()
-                except ValueError:
-                    breakpoint()
+                self._xp_sync()
+                self.backend.sharedmem.SharedMemoryLikeComp_wrap(*tuple_in)
+                inputs_in.append([gpu, inds_here, tuple_in])
+                self._xp_sync()
 
         for gpu, inds_gpu, inputs_tmp in inputs_in:
             with self._xp_device(gpu):
@@ -1476,11 +1479,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             ValueError: If an automatic ``N`` is zero.
             KeyError: For an unknown ``window``.
             AssertionError: For index arrays that are not int32 or inconsistent shapes.
-
-        Warning:
-            With ``flip_ref_phase=True`` this method negates column 4 of the caller's
-            ``params`` in place, which in this 5-column layout is ``beta``, not ``phi0``.
-            A ``ValueError`` raised by the kernel drops into ``breakpoint()``.
         """
         if num_per_gpu is not None:
             raise NotImplementedError("Need to check this.")
@@ -1492,9 +1490,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         self.num_bin = num_bin = params.shape[0]
 
-        if self.flip_ref_phase:
-            # if matching jaxgb, then we need to input - phi0
-            params[:, 4] = -params[:, 4]
         
         if N is None:
             # TODO: G
@@ -1712,14 +1707,10 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 
                 # self.xp.cuda.runtime.deviceSynchronize()
 
-                # for testing
-                try:
-                    self._xp_sync()
-                    self.backend.sharedmem.SharedMemoryFstatLikeComp_wrap(*tuple_in)
-                    inputs_in.append([gpu, inds_here, tuple_in])
-                    self._xp_sync()
-                except ValueError:
-                    breakpoint()
+                self._xp_sync()
+                self.backend.sharedmem.SharedMemoryFstatLikeComp_wrap(*tuple_in)
+                inputs_in.append([gpu, inds_here, tuple_in])
+                self._xp_sync()
 
         for gpu, inds_gpu, inputs_tmp in inputs_in:
             with self._xp_device(gpu):
@@ -2156,8 +2147,8 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 Default ``0``.
             use_c_implementation (bool, optional): Ignored.
             N (int or xp.ndarray, optional): Template length, one int or ``(num_bin,)``.
-                Default ``None`` uses :func:`gbgpu.utils.utility.get_N` (stops in
-                ``breakpoint()`` if a value is zero).
+                Default ``None`` uses :func:`gbgpu.utils.utility.get_N` (raises
+                ``ValueError`` if a value is zero).
             T (float, optional): Observation time [s]; must be a ``float`` on the GPU branch.
                 Default ``4 * YRSID_SI``.
             dt (float, optional): Sampling cadence [s]; must be a ``float`` on the GPU
@@ -2185,10 +2176,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             AssertionError: For a non-int32 ``group_index``, non-float64 ``factors`` or
                 inconsistent shapes.
 
-        Warning:
-            With ``flip_ref_phase=True`` the ``phi0`` column of the caller's ``params`` is
-            negated in place.
-
         Example:
             .. code-block:: python
 
@@ -2215,15 +2202,13 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         self.num_bin = num_bin = params.shape[0]
 
-        if self.flip_ref_phase:
-            # if matching jaxgb, then we need to input - phi0
-            params[:, 4] = -params[:, 4]
+        params = self._with_ref_phase(params)
 
         if N is None:
             # TODO: G
             N = get_N(self.xp.asarray(params[:, 0]), self.xp.asarray(params[:, 1]), T, oversample=oversample)
             if self.xp.any(N == 0):
-                breakpoint()
+                raise ValueError("N contains zeros.")
         else:
             if isinstance(N, self.xp.ndarray):
                 assert params.shape[0] == N.shape[0]
@@ -2351,14 +2336,10 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                         )
                     )
 
-                    # for testing
-                    try:
-                        self._xp_sync()
-                        self.backend.sharedmem.SharedMemoryGenerateGlobal_wrap(*tuple_in)
-                        inputs_in.append([gpu, tuple_in])
-                        self._xp_sync()
-                    except ValueError:
-                        breakpoint()
+                    self._xp_sync()
+                    self.backend.sharedmem.SharedMemoryGenerateGlobal_wrap(*tuple_in)
+                    inputs_in.append([gpu, tuple_in])
+                    self._xp_sync()
   
             for gpu, inputs_tmp in inputs_in:
                 with self.xp.cuda.Device(gpu):
@@ -2589,10 +2570,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             NotImplementedError: If ``gpus`` is ``None`` or ``num_per_gpu`` is given.
             ValueError: If an automatic ``N`` is zero.
             KeyError: For an unknown ``window``.
-
-        Warning:
-            With ``flip_ref_phase=True`` the ``phi0`` column of BOTH caller arrays is negated
-            in place. A ``ValueError`` raised by the kernel drops into ``breakpoint()``.
         """
         if num_per_gpu is not None:
             raise NotImplementedError("Need to check this.")
@@ -2604,10 +2581,8 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         self.num_bin = num_bin = params_add.shape[0]
         
-        if self.flip_ref_phase:
-            # if matching jaxgb, then we need to input - phi0
-            params_add[:, 4] = -params_add[:, 4]
-            params_remove[:, 4] = -params_remove[:, 4]
+        params_add = self._with_ref_phase(params_add)
+        params_remove = self._with_ref_phase(params_remove)
         
         if N is None:
             # TODO: G
@@ -2827,14 +2802,10 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                   
                     # self.xp.cuda.runtime.deviceSynchronize()
                     
-                    # for testing
-                    try:
-                        self._xp_sync()
-                        self.backend.sharedmem.SharedMemorySwapLikeComp_wrap(*tuple_in)
-                        inputs_in.append([gpu, inds_here, tuple_in])
-                        self._xp_sync()
-                    except ValueError:
-                        breakpoint()
+                    self._xp_sync()
+                    self.backend.sharedmem.SharedMemorySwapLikeComp_wrap(*tuple_in)
+                    inputs_in.append([gpu, inds_here, tuple_in])
+                    self._xp_sync()
   
             for gpu, inds_gpu, inputs_tmp in inputs_in:
                 with self.xp.cuda.Device(gpu):
@@ -2964,11 +2935,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         Raises:
             ValueError: If ``T`` exceeds ``orbits.t_base.max()``, or from :meth:`run_wave`.
-
-        Warning:
-            The host copy tests ``backend.name == "gpu"``, which no GBGPU backend name
-            matches (they are ``gbgpu_cuda*``), so on a CUDA backend the CuPy template is
-            assigned into a NumPy array and fails. Use a CPU backend.
         """
 
         # get binspacing
@@ -3003,7 +2969,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         start = self.start_inds[0]
 
         # if using GPU, will return to CPU
-        if self.backend.name == "gpu":
+        if self.xp is not np:
             A_temp = self.A_out.squeeze().get()
             E_temp = self.E_out.squeeze().get()
 
@@ -3124,19 +3090,13 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 ``window`` is ``None`` and ``window_alpha != 0``.
 
         Warning:
-            The host copy tests ``backend.name == "gpu"``, which no GBGPU backend matches, so
-            the result always stays on the backend (cupy on GPU) whatever ``return_cupy``.
             The psd rows are sliced from bin ``int(f0 * T) - N / 2`` (truncation) while
-            :meth:`run_wave` starts the template at ``rint(f0 * T) - N / 2``. With
-            ``flip_ref_phase=True`` the caller's ``phi0`` column is negated in place.
+            :meth:`run_wave` starts the template at ``rint(f0 * T) - N / 2``.
         """
         params = self.xp.atleast_2d(params)
         self.num_bin = num_bin = params.shape[0]
         num_params = params.shape[1]
 
-        if self.flip_ref_phase:
-            # if matching jaxgb, then we need to input - phi0
-            params[:, 4] = -params[:, 4]
         
         if parameter_transforms is not None:
             phys_base = self._apply_parameter_transforms(params.T.copy(), parameter_transforms).T
@@ -3146,7 +3106,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         if N is None:
             N = get_N(self.xp.asarray(phys_base[:, 0]), self.xp.asarray(phys_base[:, 1]), T, oversample=oversample)
             if self.xp.any(N == 0):
-                breakpoint()
+                raise ValueError("N contains zeros.")
         else:
             if isinstance(N, self.xp.ndarray):
                 assert phys_base.shape[0] == N.shape[0]
@@ -3206,6 +3166,11 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                     eps_scaled[:, idx_8] = -eps  # Theta = pi/2 - Beta logic
 
             phys_base[:, 8] = np.pi / 2.0 - phys_base[:, 8]
+
+            if self.flip_ref_phase:
+                # The kernel works with -phi0, so a step up in phi0 is a step down there.
+                phys_base[:, 4] = -phys_base[:, 4]
+                eps_scaled[:, inds == 4] *= -1.0
             
             if isinstance(psd, self.xp.ndarray):
                 psd_in = [psd.astype(self.xp.complex128)]
@@ -3292,7 +3257,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             self.xp.cuda.runtime.setDevice(main_device)
             self.xp.cuda.runtime.deviceSynchronize()
 
-            if self.backend.name == "gpu" and not return_cupy:
+            if self.xp is not np and not return_cupy:
                 info_matrix = info_matrix.get()
 
             return info_matrix
@@ -3406,7 +3371,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                         "bick,bjck,bck->bij", dh.conj(), dh, inv_psd
                     ).real
 
-            if self.backend.name == "gpu" and not return_cupy:
+            if self.xp is not np and not return_cupy:
                 info_matrix = info_matrix.get()
 
             return info_matrix
@@ -3668,12 +3633,10 @@ class GBGPU(GBGPUBase):
         Args:
             *args: The extra per-binary parameters.
 
-        Returns:
-            ValueError: :class:`GBGPU` has no extra parameters and RETURNS (does not raise)
-            a ``ValueError`` instance; unpacking it later in :meth:`run_wave` raises
-            ``TypeError``.
+        Raises:
+            ValueError: Always, on :class:`GBGPU` itself, which has no extra parameters.
         """
-        return ValueError(
+        raise ValueError(
             "If providing more args than the base args, must be a class derived from GBGPUBase with an adjusted 'prepare_additional_args' method."
         )
 

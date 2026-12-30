@@ -333,8 +333,8 @@ def get_N(amp, f0, Tobs, oversample=1):
     Nmax = 2048
     N_out = np.minimum(N_out, Nmax)
 
-    if np.any(N_out) == 0:
-        breakpoint()
+    if N_out.size > 0 and not np.any(N_out):
+        raise ValueError("The length of every waveform is zero.")
 
     return N_out    
 

@@ -253,15 +253,10 @@ its native symbols via `self.backend.GBTDIonTheFlyWrap` /
   property derived from `self.backend`, never a cached module reference —
   check `gbgpu.py`/`gbcomps.py`/`gbsignalhetcomputations.py` `xp` properties
   if refactoring).
-- `flip_ref_phase` on `GBGPUBase.__init__` silently negates `params[:, 4]`
-  (phi0) IN PLACE on the caller's array inside `get_ll` / `get_fstat_ll` (where
-  column 4 is `beta` of the 5-column layout) / `generate_global_template` /
-  `swap_likelihood_difference` / `information_matrix`, to match the JaxGB / LDC
-  phase convention (FastGB templates carry `exp(+i phi0)`) — easy to
-  double-apply, and repeated calls flip it back and forth. `run_wave` negates a
-  copy, so the Python path of `information_matrix` (flip in place, then
-  `run_wave`) negates twice and builds unflipped templates. No global-fit caller
-  sets it.
+- `flip_ref_phase` on `GBGPUBase.__init__` takes `phi0` in the JaxGB / LDC convention
+  (FastGB templates here carry `exp(+i phi0)`). Every method negates `phi0` in a copy
+  (`_with_ref_phase`); `get_fstat_ll` has no `phi0` column and ignores it. No global-fit
+  caller sets it.
 - **Information-matrix step sizes.** The chunked delegate's default step table
   (LAT `WDMComputationsBase._info_matrix_param_eps`: f0 2e-14 Hz, fdot 1e-21 Hz/s,
   fddot 1e-28, angles 1e-6 rad) moves the template phase by only ~1e-8..1e-6 rad

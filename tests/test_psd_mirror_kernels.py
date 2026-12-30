@@ -111,8 +111,9 @@ class OffPathIdentityTest(_Base):
                 for k, v in got.items():
                     key = f"{hname}/{m_half and 'm' + str(m_half)}/{k}"
                     self.assertIn(key, g.files, key)
-                    np.testing.assert_array_equal(
-                        v, g[key],
+                    # Compilers and processors differ in the last digits.
+                    np.testing.assert_allclose(
+                        v, g[key], rtol=1e-12, atol=1e-13 * np.max(np.abs(g[key])),
                         err_msg=f"{key}: rebuilt OFF path != pre-mirror golden "
                                 "(recompilation changed the arithmetic)")
                     n_checked += 1

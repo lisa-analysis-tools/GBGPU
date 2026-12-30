@@ -274,16 +274,268 @@ GBTDIonTheFly::~GBTDIonTheFly()
 // =============================================================================
 
 #ifdef __CUDACC__
+// Trivially-copyable POD mirror of TDIConfig so kernels receive orbits and
+// TDI metadata by value in CUDA constant parameter space -- zero per-call
+// cudaMalloc/cudaMemcpy/cudaFree, thread-safe under multi-GPU lanes, and
+// compatible with CUDA Graph capture.
+struct GBTDIConfigPOD {
+    int    *unit_starts;
+    int    *unit_lengths;
+    int    *tdi_base_link;
+    int    *tdi_link_combinations;
+    double *tdi_signs_in;
+    int    *channels;
+    int     num_units;
+    int     num_channels;
+};
+
+static inline GBTDIConfigPOD gb_make_tdi_pod(const TDIConfig *c)
+{
+    return GBTDIConfigPOD{
+        c->unit_starts, c->unit_lengths, c->tdi_base_link,
+        c->tdi_link_combinations, c->tdi_signs_in, c->channels,
+        c->num_units, c->num_channels
+    };
+}
+
+__device__
+static inline double gb_block_sum_128(double val)
+{
+    const unsigned mask = 0xffffffffu;
+    for (int offset = 16; offset > 0; offset >>= 1)
+        val += __shfl_down_sync(mask, val, offset);
+    __shared__ double warp_sums[NUM_THREADS_HERE / 32];
+    const int lane = threadIdx.x & 31;
+    const int wid  = threadIdx.x >> 5;
+    if (lane == 0) warp_sums[wid] = val;
+    __syncthreads();
+    double out = 0.0;
+    if (wid == 0)
+    {
+        out = (lane < (NUM_THREADS_HERE / 32)) ? warp_sums[lane] : 0.0;
+        for (int offset = (NUM_THREADS_HERE / 64); offset > 0; offset >>= 1)
+            out += __shfl_down_sync(mask, out, offset);
+    }
+    __syncthreads();
+    return out;
+}
+#endif
+
+CUDA_DEVICE
+static inline void gb_sincos(double x, double *s, double *c)
+{
+#ifdef __CUDA_ARCH__
+    sincos(x, s, c);
+#else
+    *s = sin(x);
+    *c = cos(x);
+#endif
+}
+
+CUDA_DEVICE
+static inline void gb_spline_val_d1(const double *y, const double *c1,
+                                    const double *c2, const double *c3,
+                                    int seg, double dx, double *v, double *d1)
+{
+    const double c1s = c1[seg], c2s = c2[seg], c3s = c3[seg];
+    *v  = y[seg] + dx * (c1s + dx * (c2s + dx * c3s));
+    *d1 = c1s + dx * (2.0 * c2s + 3.0 * dx * c3s);
+}
+
+// Batched uniform-grid not-a-knot cubic spline solver (matches GPUBackendTools'
+// prep_splines + fill_coefficients / scipy CubicSpline to machine precision).
+// Fits M_spl splines over uniform spacing h in ONE shared PCR matrix sweep on
+// GPU (or one shared Thomas factorization on CPU), avoiding redundant
+// tridiagonal reductions and the 158-register ceiling of separately-compiled
+// fit_cubic_spline_pcr().
+#ifdef __CUDACC__
+__device__ __noinline__
+#else
+CUDA_DEVICE
+#endif
+static void gb_fit_uniform_cubic_splines(
+    int M_spl, int n, double h,
+    double * const *y_arr, double * const *c1_arr,
+    double * const *c2_arr, double * const *c3_arr,
+    double *pcr_abc)
+{
+    const double inv_h = 1.0 / h;
+#ifdef __CUDA_ARCH__
+    double *a_buf[2] = { pcr_abc + 0 * n, pcr_abc + 1 * n };
+    double *b_buf[2] = { pcr_abc + 2 * n, pcr_abc + 3 * n };
+    double *c_buf[2] = { pcr_abc + 4 * n, pcr_abc + 5 * n };
+
+    for (int i = THREAD_START_X; i < n; i += BLOCK_INCR_X)
+    {
+        if (i == 0)
+        {
+            a_buf[0][0] = 0.0;
+            b_buf[0][0] = 1.0;
+            c_buf[0][0] = 2.0;
+            for (int s = 0; s < M_spl; ++s)
+            {
+                const double *y = y_arr[s];
+                c1_arr[s][0] = (2.5 * (y[1] - y[0]) + 0.5 * (y[2] - y[1])) * inv_h;
+            }
+        }
+        else if (i == n - 1)
+        {
+            a_buf[0][i] = 2.0;
+            b_buf[0][i] = 1.0;
+            c_buf[0][i] = 0.0;
+            for (int s = 0; s < M_spl; ++s)
+            {
+                const double *y = y_arr[s];
+                c1_arr[s][i] = (0.5 * (y[n - 2] - y[n - 3]) + 2.5 * (y[n - 1] - y[n - 2])) * inv_h;
+            }
+        }
+        else
+        {
+            a_buf[0][i] = 1.0;
+            b_buf[0][i] = 4.0;
+            c_buf[0][i] = 1.0;
+            for (int s = 0; s < M_spl; ++s)
+            {
+                const double *y = y_arr[s];
+                c1_arr[s][i] = 3.0 * (y[i + 1] - y[i - 1]) * inv_h;
+            }
+        }
+    }
+    CUDA_SYNC_THREADS;
+
+    int src = 0, dst = 1;
+    for (int stride = 1; stride < n; stride <<= 1)
+    {
+        for (int i = THREAD_START_X; i < n; i += BLOCK_INCR_X)
+        {
+            const double a_i = a_buf[src][i];
+            const double b_i = b_buf[src][i];
+            const double c_i = c_buf[src][i];
+            const int im = i - stride;
+            const int ip = i + stride;
+            double alpha = 0.0, beta = 0.0;
+            double am = 0.0, cm = 0.0;
+            double ap = 0.0, cp = 0.0;
+            if (im >= 0)
+            {
+                am = a_buf[src][im];
+                cm = c_buf[src][im];
+                alpha = -a_i / b_buf[src][im];
+            }
+            if (ip < n)
+            {
+                ap = a_buf[src][ip];
+                cp = c_buf[src][ip];
+                beta = -c_i / b_buf[src][ip];
+            }
+            a_buf[dst][i] = alpha * am;
+            b_buf[dst][i] = b_i + alpha * cm + beta * ap;
+            c_buf[dst][i] = beta * cp;
+            for (int s = 0; s < M_spl; ++s)
+            {
+                const double *d_src = (src == 0) ? c1_arr[s] : c2_arr[s];
+                double *d_dst       = (dst == 0) ? c1_arr[s] : c2_arr[s];
+                double val = d_src[i];
+                if (im >= 0) val += alpha * d_src[im];
+                if (ip < n)  val += beta  * d_src[ip];
+                d_dst[i] = val;
+            }
+        }
+        CUDA_SYNC_THREADS;
+        const int tmp = src; src = dst; dst = tmp;
+    }
+
+    for (int i = THREAD_START_X; i < n; i += BLOCK_INCR_X)
+    {
+        const double inv_b = 1.0 / b_buf[src][i];
+        for (int s = 0; s < M_spl; ++s)
+        {
+            const double *d_src = (src == 0) ? c1_arr[s] : c2_arr[s];
+            c3_arr[s][i] = d_src[i] * inv_b;
+        }
+    }
+    CUDA_SYNC_THREADS;
+
+    for (int s = 0; s < M_spl; ++s)
+    {
+        const double *y = y_arr[s];
+        double *c1 = c1_arr[s], *c2 = c2_arr[s], *c3 = c3_arr[s];
+        for (int i = THREAD_START_X; i < n - 1; i += BLOCK_INCR_X)
+        {
+            const double slope = (y[i + 1] - y[i]) * inv_h;
+            const double d0 = c3[i];
+            const double d1 = c3[i + 1];
+            const double t  = (d0 + d1 - 2.0 * slope) * inv_h;
+            c1[i] = d0;
+            c2[i] = (slope - d0) * inv_h - t;
+            a_buf[0][i] = t * inv_h;
+        }
+        CUDA_SYNC_THREADS;
+        for (int i = THREAD_START_X; i < n - 1; i += BLOCK_INCR_X)
+            c3[i] = a_buf[0][i];
+        CUDA_SYNC_THREADS;
+    }
+#else
+    double *inv_piv = pcr_abc;
+    double *u_mod   = pcr_abc + n;
+    inv_piv[0] = 1.0;
+    u_mod[0]   = 2.0;
+    for (int i = 1; i < n; ++i)
+    {
+        const double a_i = (i == n - 1) ? 2.0 : 1.0;
+        const double b_i = (i == n - 1) ? 1.0 : 4.0;
+        const double c_i = (i == n - 1) ? 0.0 : 1.0;
+        const double piv = b_i - a_i * u_mod[i - 1];
+        inv_piv[i] = 1.0 / piv;
+        u_mod[i]   = c_i * inv_piv[i];
+    }
+    for (int s = 0; s < M_spl; ++s)
+    {
+        const double *y = y_arr[s];
+        double *c1 = c1_arr[s], *c2 = c2_arr[s], *c3 = c3_arr[s];
+        c3[0] = (2.5 * (y[1] - y[0]) + 0.5 * (y[2] - y[1])) * inv_h * inv_piv[0];
+        for (int i = 1; i < n - 1; ++i)
+        {
+            const double rhs = 3.0 * (y[i + 1] - y[i - 1]) * inv_h;
+            c3[i] = (rhs - c3[i - 1]) * inv_piv[i];
+        }
+        {
+            const double rhs = (0.5 * (y[n - 2] - y[n - 3]) + 2.5 * (y[n - 1] - y[n - 2])) * inv_h;
+            c3[n - 1] = (rhs - 2.0 * c3[n - 2]) * inv_piv[n - 1];
+        }
+        for (int i = n - 2; i >= 0; --i)
+            c3[i] -= u_mod[i] * c3[i + 1];
+        for (int i = 0; i < n - 1; ++i)
+        {
+            const double slope = (y[i + 1] - y[i]) * inv_h;
+            const double d0 = c3[i];
+            const double d1 = c3[i + 1];
+            const double t  = (d0 + d1 - 2.0 * slope) * inv_h;
+            c1[i] = d0;
+            c2[i] = (slope - d0) * inv_h - t;
+            c3[i] = t * inv_h;
+        }
+    }
+#endif
+}
+
+#ifdef __CUDACC__
 CUDA_KERNEL
-void gb_run_wave_tdi_kernel(GBTDIonTheFly *tdi_on_fly, int buffer_length, cmplx *tdi_channels_arr,
+void gb_run_wave_tdi_kernel(Orbits orbits_val, GBTDIConfigPOD tdi_pod,
+    double T_val, double t_ref_val,
+    int buffer_length, cmplx *tdi_channels_arr,
     double *tdi_amp, double *tdi_phase, double *phi_ref,
     double *params, double *t_arr, int N, int num_bin, int n_params, int nchannels)
 {
     extern CUDA_SHARED char shared_mem[];
     void *buffer = (void*) shared_mem;
 
-    GBTDIonTheFly tdi_on_fly_here(tdi_on_fly->orbits, tdi_on_fly->tdi_config,
-                                   tdi_on_fly->T, tdi_on_fly->t_ref);
+    Orbits orbits_local = orbits_val;
+    TDIConfig tdi_local(tdi_pod.unit_starts, tdi_pod.unit_lengths,
+                        tdi_pod.tdi_base_link, tdi_pod.tdi_link_combinations,
+                        tdi_pod.tdi_signs_in, tdi_pod.channels,
+                        tdi_pod.num_units, tdi_pod.num_channels);
+    GBTDIonTheFly tdi_on_fly_here(&orbits_local, &tdi_local, T_val, t_ref_val);
     tdi_on_fly_here.run_wave_tdi(buffer, buffer_length, tdi_channels_arr,
                                   tdi_amp, tdi_phase, phi_ref,
                                   params, t_arr, N, num_bin, n_params, nchannels);
@@ -295,49 +547,19 @@ void gb_run_wave_tdi_wrap(GBTDIonTheFly *tdi_on_fly, cmplx *tdi_channels_arr,
     double *params, double *t_arr, int N, int num_bin, int n_params, int nchannels)
 {
 #ifdef __CUDACC__
-    // Host -> device upload of the wrapper struct (sprint-wide rule;
-    // see GBGPU CLAUDE.md "Host->device upload of class-wrapper objects").
-    GBTDIonTheFly *gb_here = new GBTDIonTheFly(tdi_on_fly->orbits, tdi_on_fly->tdi_config,
-                                                tdi_on_fly->T, tdi_on_fly->t_ref);
-    Orbits *d_orbits;
-    cudaMalloc(&d_orbits, sizeof(Orbits));
-    gpuErrchk(cudaMemcpy(d_orbits, tdi_on_fly->orbits, sizeof(Orbits), cudaMemcpyHostToDevice));
-
-    TDIConfig *d_tdi_config;
-    cudaMalloc(&d_tdi_config, sizeof(TDIConfig));
-    gpuErrchk(cudaMemcpy(d_tdi_config, tdi_on_fly->tdi_config, sizeof(TDIConfig), cudaMemcpyHostToDevice));
-
-    gb_here->orbits     = d_orbits;
-    gb_here->tdi_config = d_tdi_config;
-
-    GBTDIonTheFly *d_gb_here;
-    cudaMalloc(&d_gb_here, sizeof(GBTDIonTheFly));
-    gpuErrchk(cudaMemcpy(d_gb_here, gb_here, sizeof(GBTDIonTheFly), cudaMemcpyHostToDevice));
-
     int buffer_length = tdi_on_fly->get_gb_buffer_size(N);
-    // ``get_gb_buffer_size(N)`` can return >48 KB (the default per-block
-    // dynamic-shared-mem cap). The other CUDA launchers in this file
-    // (gb_fd_get_ll_kernel, gb_fd_fill_global_kernel, and the chunked-het
-    // family in lat_chunked_het_kernels.hh) all opt into the higher cap
-    // via cudaFuncSetAttribute before launching; this one was missing
-    // it, which produced ``GPUassert: invalid argument`` at the
-    // post-launch cudaGetLastError() check (line 183) for any N that
-    // pushed the buffer above the default cap. Cluster CUDA report
-    // 2026-06-06: N gave buffer_length = 475136 bytes.
-    gpuErrchk(cudaFuncSetAttribute(
-        gb_run_wave_tdi_kernel,
-        cudaFuncAttributeMaxDynamicSharedMemorySize, buffer_length));
+    gb_sighet_request_shared(
+        gb_run_wave_tdi_kernel, (size_t) buffer_length,
+        "gb_run_wave_tdi",
+        "Lower the number of sparse TDI evaluation points N.");
     gb_run_wave_tdi_kernel<<<num_bin, NUM_THREADS_HERE, buffer_length>>>(
-        d_gb_here, buffer_length, tdi_channels_arr, tdi_amp, tdi_phase, phi_ref,
+        *tdi_on_fly->orbits, gb_make_tdi_pod(tdi_on_fly->tdi_config),
+        tdi_on_fly->T, tdi_on_fly->t_ref,
+        buffer_length, tdi_channels_arr, tdi_amp, tdi_phase, phi_ref,
         params, t_arr, N, num_bin, n_params, nchannels);
 
     cudaDeviceSynchronize();
     gpuErrchk(cudaGetLastError());
-
-    gpuErrchk(cudaFree(d_orbits));
-    gpuErrchk(cudaFree(d_tdi_config));
-    gpuErrchk(cudaFree(d_gb_here));
-    delete gb_here;
 #else
     // CPU branch: pass host pointers through (CUDA_SHARED collapses to
     // a regular stack/heap buffer; CUDA_KERNEL launchers degenerate to
@@ -1416,7 +1638,10 @@ void GBComputationGroup::gb_fd_swap_ll_wrap(
     (void) t_start; (void) t_ref; (void) N_sparse;
     (void) nchannels; (void) tdi_type; (void) tukey_alpha; (void) edge_frac;
     (void) d_h_add_im_out; (void) add_remove_im_out;
-    printf("gb_fd_swap_ll_wrap GPU path not implemented yet.\n");
+    // It used to print a line and leave the results at zero.
+    throw std::runtime_error(
+        "[gb_fd_swap_ll_wrap] is not implemented on a GPU. Construct the Python class with "
+        "force_backend=\"cpu\".");
 #else
     int shared_bytes = tof.get_gb_fd_buffer_size(N_sparse, nchannels);
     char *shared_mem_a = new char[shared_bytes];
@@ -1652,7 +1877,10 @@ void GBComputationGroup::gb_fd_get_ll_grad_wrap(double *grad_out,
     (void) num_bin; (void) nparams; (void) T;
     (void) t_start; (void) t_ref; (void) N_sparse;
     (void) nchannels; (void) tdi_type; (void) log2N;
-    printf("gb_fd_get_ll_grad_wrap GPU path not implemented yet.\n");
+    // It used to print a line and leave the results at zero.
+    throw std::runtime_error(
+        "[gb_fd_get_ll_grad_wrap] is not implemented on a GPU. Construct the Python class with "
+        "force_backend=\"cpu\".");
 #else
     GBTDIonTheFly tof(orbits, tdi_config, T, t_ref);
     int shared_bytes = tof.get_gb_fd_buffer_size(N_sparse, nchannels);
@@ -1768,7 +1996,10 @@ void GBComputationGroup::gb_fd_swap_ll_grad_wrap(
     (void) num_bin; (void) nparams; (void) T;
     (void) t_start; (void) t_ref; (void) N_sparse;
     (void) nchannels; (void) tdi_type; (void) log2N;
-    printf("gb_fd_swap_ll_grad_wrap GPU path not implemented yet.\n");
+    // It used to print a line and leave the results at zero.
+    throw std::runtime_error(
+        "[gb_fd_swap_ll_grad_wrap] is not implemented on a GPU. Construct the Python class with "
+        "force_backend=\"cpu\".");
 #else
     GBTDIonTheFly tof(orbits, tdi_config, T, t_ref);
     int shared_bytes = tof.get_gb_fd_buffer_size(N_sparse, nchannels);
@@ -4376,17 +4607,15 @@ void gb_signal_het_v3_score_one_source(
         }
         CUDA_SYNC_THREADS;
         // cubic fits (linear node spacing)
-        wdm_fit_cubic_spline(t_nodes, dlnA + (size_t) c * n_nodes,
-                             cA1 + (size_t) c * n_nodes,
-                             cA2 + (size_t) c * n_nodes,
-                             cA3 + (size_t) c * n_nodes,
-                             B_b, pcr, n_nodes, CUBIC_SPLINE_LINEAR_SPACING);
-        CUDA_SYNC_THREADS;
-        wdm_fit_cubic_spline(t_nodes, dphi + (size_t) c * n_nodes,
-                             cP1 + (size_t) c * n_nodes,
-                             cP2 + (size_t) c * n_nodes,
-                             cP3 + (size_t) c * n_nodes,
-                             B_b, pcr, n_nodes, CUBIC_SPLINE_LINEAR_SPACING);
+        {
+            const size_t o = (size_t) c * n_nodes;
+            double *y_ptrs[2]  = { dlnA + o, dphi + o };
+            double *c1_ptrs[2] = { cA1  + o, cP1  + o };
+            double *c2_ptrs[2] = { cA2  + o, cP2  + o };
+            double *c3_ptrs[2] = { cA3  + o, cP3  + o };
+            gb_fit_uniform_cubic_splines(2, n_nodes, dt_node,
+                                            y_ptrs, c1_ptrs, c2_ptrs, c3_ptrs, pcr);
+        }
         CUDA_SYNC_THREADS;
     }
 
@@ -4953,17 +5182,15 @@ void gb_signal_het_v4_score_one_source(
         }
         CUDA_SYNC_THREADS;
         // cubic fits (linear node spacing)
-        wdm_fit_cubic_spline(t_nodes, dlnA + (size_t) c * n_nodes,
-                             cA1 + (size_t) c * n_nodes,
-                             cA2 + (size_t) c * n_nodes,
-                             cA3 + (size_t) c * n_nodes,
-                             B_b, pcr, n_nodes, CUBIC_SPLINE_LINEAR_SPACING);
-        CUDA_SYNC_THREADS;
-        wdm_fit_cubic_spline(t_nodes, dphi + (size_t) c * n_nodes,
-                             cP1 + (size_t) c * n_nodes,
-                             cP2 + (size_t) c * n_nodes,
-                             cP3 + (size_t) c * n_nodes,
-                             B_b, pcr, n_nodes, CUBIC_SPLINE_LINEAR_SPACING);
+        {
+            const size_t o = (size_t) c * n_nodes;
+            double *y_ptrs[2]  = { dlnA + o, dphi + o };
+            double *c1_ptrs[2] = { cA1  + o, cP1  + o };
+            double *c2_ptrs[2] = { cA2  + o, cP2  + o };
+            double *c3_ptrs[2] = { cA3  + o, cP3  + o };
+            gb_fit_uniform_cubic_splines(2, n_nodes, dt_node,
+                                            y_ptrs, c1_ptrs, c2_ptrs, c3_ptrs, pcr);
+        }
         CUDA_SYNC_THREADS;
     }
 
@@ -5012,21 +5239,24 @@ void gb_signal_het_v4_score_one_source(
     // thread-strided loop -- exactly as the node fits above.
     // BANDED MODE (band_len > 0): skipped entirely -- the knot -> pixel
     // cardinal map is precomputed host-side and applied directly below.
-    for (int c = 0; (band_len <= 0) && c < nchannels; ++c)
+    if (band_len <= 0)
     {
-        wdm_fit_cubic_spline(t_knots, rk_re + (size_t) c * n_knots,
-                             cR1 + (size_t) c * n_knots,
-                             cR2 + (size_t) c * n_knots,
-                             cR3 + (size_t) c * n_knots,
-                             B_b, pcr, n_knots, CUBIC_SPLINE_LINEAR_SPACING);
-        CUDA_SYNC_THREADS;
-        wdm_fit_cubic_spline(t_knots, rk_im + (size_t) c * n_knots,
-                             cI1 + (size_t) c * n_knots,
-                             cI2 + (size_t) c * n_knots,
-                             cI3 + (size_t) c * n_knots,
-                             B_b, pcr, n_knots, CUBIC_SPLINE_LINEAR_SPACING);
+        double *y_ptrs[6], *c1_ptrs[6], *c2_ptrs[6], *c3_ptrs[6];
+        int m_spl = 0;
+        for (int c = 0; c < nchannels; ++c) {
+            const size_t o = (size_t) c * n_knots;
+            y_ptrs[m_spl]  = rk_re + o; c1_ptrs[m_spl] = cR1 + o;
+            c2_ptrs[m_spl] = cR2   + o; c3_ptrs[m_spl] = cR3 + o;
+            ++m_spl;
+            y_ptrs[m_spl]  = rk_im + o; c1_ptrs[m_spl] = cI1 + o;
+            c2_ptrs[m_spl] = cI2   + o; c3_ptrs[m_spl] = cI3 + o;
+            ++m_spl;
+        }
+        gb_fit_uniform_cubic_splines(m_spl, n_knots, dt_knot,
+                                        y_ptrs, c1_ptrs, c2_ptrs, c3_ptrs, pcr);
         CUDA_SYNC_THREADS;
     }
+    (void) B_b;
 
     // r at the sparse WDM sample times: depends on (c, b) only -- shared by
     // every active m row, so evaluate once here instead of M times below.
@@ -5761,15 +5991,55 @@ void gb_signal_het_v5_score_one_source(
     tof->get_tdi_raw(tdi_c, phiun_c, params_c, t_nodes, n_nodes, bin_i,
                      nchannels);
     CUDA_SYNC_THREADS;
-    tof->get_tdi_raw(tdi_r, phiun_r, params_r, t_nodes, n_nodes, bin_i,
-                     nchannels);
+    if (ratio_reim == 2) {
+        // Carrier-only reference: only phiun_r is needed (tdi_r is unused).
+        for (int k = THREAD_START_X; k < n_nodes; k += BLOCK_INCR_X)
+            phiun_r[k] = tof->get_phase_ref(t_nodes[k], params_r, bin_i);
+    } else {
+        tof->get_tdi_raw(tdi_r, phiun_r, params_r, t_nodes, n_nodes, bin_i,
+                         nchannels);
+    }
     CUDA_SYNC_THREADS;
 
     // ---- per-channel node ratios ------------------------------------------
     const double df0   = params_c[f0_idx]  - params_r[f0_idx];
     const double dfdot = params_c[fdot_idx] - params_r[fdot_idx];
     const double TWO_PI = 2.0 * M_PI;
-    for (int c = 0; c < nchannels; ++c)
+    if (ratio_reim == 2)
+    {
+        // Carrier-only direct complex demodulation:
+        // r_c = conj(tdi_c) * exp(-i * (phiun_r + derot)), identical to
+        // new_extract_amplitude_and_phase + new_unwrap_phase + amp*exp(i*dph)
+        // without atan2, sign-flip cumsum, unwrap cumsum, or per-channel trig.
+        for (int k = THREAD_START_X; k < n_nodes; k += BLOCK_INCR_X) {
+            const double tau = t_nodes[k] - t_start;
+            const double th  = phiun_r[k]
+                             + TWO_PI * (df0 * tau + 0.5 * dfdot * tau * tau);
+            double st, ct;
+            gb_sincos(th, &st, &ct);
+            for (int c = 0; c < nchannels; ++c) {
+                const cmplx Mv = tdi_c[(size_t) c * n_nodes + k];
+                dlnA[(size_t) c * n_nodes + k] =  Mv.real() * ct - Mv.imag() * st;
+                dphi[(size_t) c * n_nodes + k] = -Mv.imag() * ct - Mv.real() * st;
+            }
+        }
+        CUDA_SYNC_THREADS;
+        double *y_ptrs[6], *c1_ptrs[6], *c2_ptrs[6], *c3_ptrs[6];
+        int m_spl = 0;
+        for (int c = 0; c < nchannels; ++c) {
+            const size_t o = (size_t) c * n_nodes;
+            y_ptrs[m_spl]  = dlnA + o; c1_ptrs[m_spl] = cA1 + o;
+            c2_ptrs[m_spl] = cA2  + o; c3_ptrs[m_spl] = cA3 + o;
+            ++m_spl;
+            y_ptrs[m_spl]  = dphi + o; c1_ptrs[m_spl] = cP1 + o;
+            c2_ptrs[m_spl] = cP2  + o; c3_ptrs[m_spl] = cP3 + o;
+            ++m_spl;
+        }
+        gb_fit_uniform_cubic_splines(m_spl, n_nodes, dt_node,
+                                        y_ptrs, c1_ptrs, c2_ptrs, c3_ptrs, pcr);
+        CUDA_SYNC_THREADS;
+    }
+    for (int c = 0; (ratio_reim != 2) && c < nchannels; ++c)
     {
         // candidate amp / unwrapped tdi phase for this channel
         tof->new_extract_amplitude_and_phase(count, fix_c, flip, pjump,
@@ -5855,8 +6125,10 @@ void gb_signal_het_v5_score_one_source(
                 const double dph = dphi[(size_t) c * n_nodes + k]
                     - (ph0 + phiun_r[k])
                     - TWO_PI * (df0 * tau + 0.5 * dfdot * tau * tau);
-                dlnA[(size_t) c * n_nodes + k] = rat * cos(dph);
-                dphi[(size_t) c * n_nodes + k] = rat * sin(dph);
+                double sd, cd;
+                gb_sincos(dph, &sd, &cd);
+                dlnA[(size_t) c * n_nodes + k] = rat * cd;
+                dphi[(size_t) c * n_nodes + k] = rat * sd;
             }
             CUDA_SYNC_THREADS;
         }
@@ -5887,17 +6159,15 @@ void gb_signal_het_v5_score_one_source(
         }
         CUDA_SYNC_THREADS;
         // cubic fits (linear node spacing)
-        wdm_fit_cubic_spline(t_nodes, dlnA + (size_t) c * n_nodes,
-                             cA1 + (size_t) c * n_nodes,
-                             cA2 + (size_t) c * n_nodes,
-                             cA3 + (size_t) c * n_nodes,
-                             B_b, pcr, n_nodes, CUBIC_SPLINE_LINEAR_SPACING);
-        CUDA_SYNC_THREADS;
-        wdm_fit_cubic_spline(t_nodes, dphi + (size_t) c * n_nodes,
-                             cP1 + (size_t) c * n_nodes,
-                             cP2 + (size_t) c * n_nodes,
-                             cP3 + (size_t) c * n_nodes,
-                             B_b, pcr, n_nodes, CUBIC_SPLINE_LINEAR_SPACING);
+        {
+            const size_t o = (size_t) c * n_nodes;
+            double *y_ptrs[2]  = { dlnA + o, dphi + o };
+            double *c1_ptrs[2] = { cA1  + o, cP1  + o };
+            double *c2_ptrs[2] = { cA2  + o, cP2  + o };
+            double *c3_ptrs[2] = { cA3  + o, cP3  + o };
+            gb_fit_uniform_cubic_splines(2, n_nodes, dt_node,
+                                            y_ptrs, c1_ptrs, c2_ptrs, c3_ptrs, pcr);
+        }
         CUDA_SYNC_THREADS;
     }
 
@@ -5935,7 +6205,8 @@ void gb_signal_het_v5_score_one_source(
             const double im  = dphi[o] + cP1[o] * dx + cP2[o] * dx2
                              + cP3[o] * dx2 * dx;
             const double drt = TWO_PI * (df0 * tau + 0.5 * dfdot * tau * tau);
-            const double cd = cos(drt), sd = sin(drt);
+            double sd, cd;
+            gb_sincos(drt, &sd, &cd);
             rk_re[(size_t) c * n_knots + k] = lA * cd - im * sd;
             rk_im[(size_t) c * n_knots + k] = lA * sd + im * cd;
         } else {
@@ -5946,8 +6217,10 @@ void gb_signal_het_v5_score_one_source(
                              + TWO_PI * (df0 * tau + 0.5 * dfdot * tau * tau);
             // NOTE: direct cos/sin, never gcmplx::polar (signed-rho NaN trap).
             const double amp = exp(lA);
-            rk_re[(size_t) c * n_knots + k] = amp * cos(ph);
-            rk_im[(size_t) c * n_knots + k] = amp * sin(ph);
+            double sph, cph;
+            gb_sincos(ph, &sph, &cph);
+            rk_re[(size_t) c * n_knots + k] = amp * cph;
+            rk_im[(size_t) c * n_knots + k] = amp * sph;
         }
     }
     CUDA_SYNC_THREADS;
@@ -5958,21 +6231,24 @@ void gb_signal_het_v5_score_one_source(
     // thread-strided loop -- exactly as the node fits above.
     // BANDED MODE (band_len > 0): skipped entirely -- the knot -> pixel
     // cardinal map is precomputed host-side and applied directly below.
-    for (int c = 0; (band_len <= 0) && c < nchannels; ++c)
+    if (band_len <= 0)
     {
-        wdm_fit_cubic_spline(t_knots, rk_re + (size_t) c * n_knots,
-                             cR1 + (size_t) c * n_knots,
-                             cR2 + (size_t) c * n_knots,
-                             cR3 + (size_t) c * n_knots,
-                             B_b, pcr, n_knots, CUBIC_SPLINE_LINEAR_SPACING);
-        CUDA_SYNC_THREADS;
-        wdm_fit_cubic_spline(t_knots, rk_im + (size_t) c * n_knots,
-                             cI1 + (size_t) c * n_knots,
-                             cI2 + (size_t) c * n_knots,
-                             cI3 + (size_t) c * n_knots,
-                             B_b, pcr, n_knots, CUBIC_SPLINE_LINEAR_SPACING);
+        double *y_ptrs[6], *c1_ptrs[6], *c2_ptrs[6], *c3_ptrs[6];
+        int m_spl = 0;
+        for (int c = 0; c < nchannels; ++c) {
+            const size_t o = (size_t) c * n_knots;
+            y_ptrs[m_spl]  = rk_re + o; c1_ptrs[m_spl] = cR1 + o;
+            c2_ptrs[m_spl] = cR2   + o; c3_ptrs[m_spl] = cR3 + o;
+            ++m_spl;
+            y_ptrs[m_spl]  = rk_im + o; c1_ptrs[m_spl] = cI1 + o;
+            c2_ptrs[m_spl] = cI2   + o; c3_ptrs[m_spl] = cI3 + o;
+            ++m_spl;
+        }
+        gb_fit_uniform_cubic_splines(m_spl, n_knots, dt_knot,
+                                        y_ptrs, c1_ptrs, c2_ptrs, c3_ptrs, pcr);
         CUDA_SYNC_THREADS;
     }
+    (void) B_b;
 
     // r at the sparse WDM sample times: depends on (c, b) only -- shared by
     // every active m row, so evaluate once here instead of M times below.
@@ -6297,7 +6573,7 @@ void gb_signal_het_v5_score_one_source(
 #ifdef __CUDACC__
 CUDA_KERNEL
 void gb_signal_het_v5_get_ll_kernel(
-    GBTDIonTheFly *tdi_on_fly,
+    Orbits orbits_val, GBTDIConfigPOD tdi_pod, double T_val, double t_ref_val,
     double *d_h_out, double *h_h_out,
     unsigned long long *c0_mask_all,
     cmplx  *A0_all, cmplx *A1_all,
@@ -6315,12 +6591,14 @@ void gb_signal_het_v5_get_ll_kernel(
     double *d_h_im_out)
 {
     extern CUDA_SHARED char shared_mem[];
-    CUDA_SHARED double d_h_tmp[NUM_THREADS_HERE];
-    CUDA_SHARED double h_h_tmp[NUM_THREADS_HERE];
 
+    Orbits orbits_local = orbits_val;
+    TDIConfig tdi_local(tdi_pod.unit_starts, tdi_pod.unit_lengths,
+                        tdi_pod.tdi_base_link, tdi_pod.tdi_link_combinations,
+                        tdi_pod.tdi_signs_in, tdi_pod.channels,
+                        tdi_pod.num_units, tdi_pod.num_channels);
     // device-local construction so the vtable is a DEVICE vtable
-    GBTDIonTheFly tof(tdi_on_fly->orbits, tdi_on_fly->tdi_config,
-                      tdi_on_fly->T, tdi_on_fly->t_ref);
+    GBTDIonTheFly tof(&orbits_local, &tdi_local, T_val, t_ref_val);
 
     for (int bin_i = BLOCK_START_X; bin_i < num_bin; bin_i += GRID_INCR_X)
     {
@@ -6341,20 +6619,11 @@ void gb_signal_het_v5_get_ll_kernel(
             nchannels, tdi_type, project_real, ratio_reim,
             &dh_im_partial);
 
-        const int tid = threadIdx.x;
-        d_h_tmp[tid] = dh_partial;
-        h_h_tmp[tid] = hh_partial;
-        CUDA_SYNC_THREADS;
-        const double dh_sum = block_reduce(d_h_tmp);
-        const double hh_sum = block_reduce(h_h_tmp);
-        // Quadrature reduce re-stages d_h_tmp: zero extra shared memory, so
-        // the v5 occupancy carve (27.6 KB, 5 blocks/SM) is untouched.
+        const double dh_sum = gb_block_sum_128(dh_partial);
+        const double hh_sum = gb_block_sum_128(hh_partial);
         double dh_im_sum = 0.0;
         if (d_h_im_out != nullptr)
-        {
-            d_h_tmp[tid] = dh_im_partial;
-            dh_im_sum = block_reduce(d_h_tmp);
-        }
+            dh_im_sum = gb_block_sum_128(dh_im_partial);
         if (THREAD_ZERO)
         {
             d_h_out[bin_i] = 0.5 * dh_sum;
@@ -6441,39 +6710,16 @@ void GBComputationGroup::gb_signal_het_v5_get_ll_wrap(
         band_len, v5_mode);
 
 #ifdef __CUDACC__
-    GBTDIonTheFly *gb_host = new GBTDIonTheFly(
-        tdi_on_fly->orbits, tdi_on_fly->tdi_config,
-        tdi_on_fly->T, tdi_on_fly->t_ref);
-
-    Orbits *d_orbits;
-    cudaMalloc(&d_orbits, sizeof(Orbits));
-    gpuErrchk(cudaMemcpy(d_orbits, tdi_on_fly->orbits, sizeof(Orbits),
-                         cudaMemcpyHostToDevice));
-
-    TDIConfig *d_tdi_config;
-    cudaMalloc(&d_tdi_config, sizeof(TDIConfig));
-    gpuErrchk(cudaMemcpy(d_tdi_config, tdi_on_fly->tdi_config,
-                         sizeof(TDIConfig), cudaMemcpyHostToDevice));
-
-    gb_host->orbits     = d_orbits;
-    gb_host->tdi_config = d_tdi_config;
-
-    GBTDIonTheFly *d_gb;
-    cudaMalloc(&d_gb, sizeof(GBTDIonTheFly));
-    gpuErrchk(cudaMemcpy(d_gb, gb_host, sizeof(GBTDIonTheFly),
-                         cudaMemcpyHostToDevice));
-
-    if (shared_bytes > 48 * 1024)
-    {
-        cudaFuncSetAttribute(
-            gb_signal_het_v5_get_ll_kernel,
-            cudaFuncAttributeMaxDynamicSharedMemorySize,
-            (int) shared_bytes);
-    }
+    gb_sighet_request_shared(
+        gb_signal_het_v5_get_ll_kernel, shared_bytes,
+        "gb_signal_het_v5_get_ll",
+        "Lower n_nodes / n_knots / N_sparse_t.");
 
     gb_signal_het_v5_get_ll_kernel<<<num_bin, NUM_THREADS_HERE,
                                      shared_bytes>>>(
-        d_gb, d_h_out, h_h_out,
+        *tdi_on_fly->orbits, gb_make_tdi_pod(tdi_on_fly->tdi_config),
+        tdi_on_fly->T, tdi_on_fly->t_ref,
+        d_h_out, h_h_out,
         c0_mask_all, A0_all, A1_all, B0_all, B1_all,
         B0nc_all, B1nc_all,
         n_sparse_local_arr,
@@ -6514,11 +6760,6 @@ void GBComputationGroup::gb_signal_het_v5_get_ll_wrap(
                nregs, blocks_per_sm, (double) ctl_bytes / 1024.0);
         fflush(stdout);
     }
-
-    gpuErrchk(cudaFree(d_orbits));
-    gpuErrchk(cudaFree(d_tdi_config));
-    gpuErrchk(cudaFree(d_gb));
-    delete gb_host;
 #else
     std::vector<char> scratch(shared_bytes);
     for (int bin = 0; bin < num_bin; ++bin)
@@ -6912,7 +7153,6 @@ void gb_signal_het_fstat_score_one_source(
     double *flip     = ph_y + n_nodes;
     double *pjump    = flip + n_nodes;
     int    *count    = (int *) (pjump + n_nodes);
-    bool   *fix_c    = (bool *) (count + n_nodes);
     double *rk_re    = (double *) (base + oF);
     double *rk_im    = rk_re + (size_t) nchannels * n_knots;
     double *cR1 = nullptr, *cR2 = nullptr, *cR3 = nullptr;
@@ -6969,8 +7209,13 @@ void gb_signal_het_fstat_score_one_source(
         tof->get_tdi_raw(tdi_c, phiun_c, params_c, t_nodes, n_nodes, bin_i,
                          nchannels);
         CUDA_SYNC_THREADS;
-        tof->get_tdi_raw(tdi_r, phiun_r, params_r, t_nodes, n_nodes, bin_i,
-                         nchannels);
+        if (fs_carrier) {
+            for (int k = THREAD_START_X; k < n_nodes; k += BLOCK_INCR_X)
+                phiun_r[k] = tof->get_phase_ref(t_nodes[k], params_r, bin_i);
+        } else {
+            tof->get_tdi_raw(tdi_r, phiun_r, params_r, t_nodes, n_nodes, bin_i,
+                             nchannels);
+        }
         CUDA_SYNC_THREADS;
 
         // ---- per-channel node ratios --------------------------------------
@@ -7010,7 +7255,7 @@ void gb_signal_het_fstat_score_one_source(
         // gates this representation on both the 15-d and 90-d grids.
         const double df0   = params_c[f0_idx]  - params_r[f0_idx];
         const double dfdot = params_c[fdot_idx] - params_r[fdot_idx];
-        (void) count; (void) fix_c; (void) pjump;
+        (void) count; (void) pjump; (void) B_b;
         // CARRIER reference: the ratio is the candidate filter's complex TDI
         // demodulated by the reference's COMMON carrier phase,
         // r_c = conj(M_c) e^{-i (phi_ref,r + derot)} -- linear in the
@@ -7019,30 +7264,35 @@ void gb_signal_het_fstat_score_one_source(
         // A_c e^{i (tph_c + phi_ref,c)}: the extraction's own convention.)
         // dlnA / dphi hold Re / Im of r at the nodes; the knot stage adds the
         // derotation back.
-        for (int c = 0; fs_carrier && c < nchannels; ++c)
+        if (fs_carrier)
         {
             for (int k = THREAD_START_X; k < n_nodes; k += BLOCK_INCR_X) {
-                const cmplx Mv = tdi_c[(size_t) c * n_nodes + k];
                 const double tau = t_nodes[k] - t_start;
                 const double th = phiun_r[k]
                                   + TWO_PI * (df0 * tau + 0.5 * dfdot * tau * tau);
-                const double ct = cos(th), stt = sin(th);
-                // conj(Mv) * e^{-i th}
-                dlnA[(size_t) c * n_nodes + k] =  Mv.real() * ct - Mv.imag() * stt;
-                dphi[(size_t) c * n_nodes + k] = -Mv.imag() * ct - Mv.real() * stt;
+                double stt, ct;
+                gb_sincos(th, &stt, &ct);
+                for (int c = 0; c < nchannels; ++c) {
+                    const cmplx Mv = tdi_c[(size_t) c * n_nodes + k];
+                    // conj(Mv) * e^{-i th}
+                    dlnA[(size_t) c * n_nodes + k] =  Mv.real() * ct - Mv.imag() * stt;
+                    dphi[(size_t) c * n_nodes + k] = -Mv.imag() * ct - Mv.real() * stt;
+                }
             }
             CUDA_SYNC_THREADS;
-            wdm_fit_cubic_spline(t_nodes, dlnA + (size_t) c * n_nodes,
-                                 cA1 + (size_t) c * n_nodes,
-                                 cA2 + (size_t) c * n_nodes,
-                                 cA3 + (size_t) c * n_nodes,
-                                 B_b, pcr, n_nodes, CUBIC_SPLINE_LINEAR_SPACING);
-            CUDA_SYNC_THREADS;
-            wdm_fit_cubic_spline(t_nodes, dphi + (size_t) c * n_nodes,
-                                 cP1 + (size_t) c * n_nodes,
-                                 cP2 + (size_t) c * n_nodes,
-                                 cP3 + (size_t) c * n_nodes,
-                                 B_b, pcr, n_nodes, CUBIC_SPLINE_LINEAR_SPACING);
+            double *y_ptrs[6], *c1_ptrs[6], *c2_ptrs[6], *c3_ptrs[6];
+            int m_spl = 0;
+            for (int c = 0; c < nchannels; ++c) {
+                const size_t o = (size_t) c * n_nodes;
+                y_ptrs[m_spl]  = dlnA + o; c1_ptrs[m_spl] = cA1 + o;
+                c2_ptrs[m_spl] = cA2  + o; c3_ptrs[m_spl] = cA3 + o;
+                ++m_spl;
+                y_ptrs[m_spl]  = dphi + o; c1_ptrs[m_spl] = cP1 + o;
+                c2_ptrs[m_spl] = cP2  + o; c3_ptrs[m_spl] = cP3 + o;
+                ++m_spl;
+            }
+            gb_fit_uniform_cubic_splines(m_spl, n_nodes, dt_node,
+                                            y_ptrs, c1_ptrs, c2_ptrs, c3_ptrs, pcr);
             CUDA_SYNC_THREADS;
         }
         for (int c = 0; !fs_carrier && c < nchannels; ++c)
@@ -7114,17 +7364,15 @@ void gb_signal_het_fstat_score_one_source(
                 }
             }
             CUDA_SYNC_THREADS;
-            wdm_fit_cubic_spline(t_nodes, dlnA + (size_t) c * n_nodes,
-                                 cA1 + (size_t) c * n_nodes,
-                                 cA2 + (size_t) c * n_nodes,
-                                 cA3 + (size_t) c * n_nodes,
-                                 B_b, pcr, n_nodes, CUBIC_SPLINE_LINEAR_SPACING);
-            CUDA_SYNC_THREADS;
-            wdm_fit_cubic_spline(t_nodes, dphi + (size_t) c * n_nodes,
-                                 cP1 + (size_t) c * n_nodes,
-                                 cP2 + (size_t) c * n_nodes,
-                                 cP3 + (size_t) c * n_nodes,
-                                 B_b, pcr, n_nodes, CUBIC_SPLINE_LINEAR_SPACING);
+            {
+                const size_t o = (size_t) c * n_nodes;
+                double *y_ptrs[2]  = { dlnA + o, dphi + o };
+                double *c1_ptrs[2] = { cA1  + o, cP1  + o };
+                double *c2_ptrs[2] = { cA2  + o, cP2  + o };
+                double *c3_ptrs[2] = { cA3  + o, cP3  + o };
+                gb_fit_uniform_cubic_splines(2, n_nodes, dt_node,
+                                                y_ptrs, c1_ptrs, c2_ptrs, c3_ptrs, pcr);
+            }
             CUDA_SYNC_THREADS;
         }
 
@@ -7155,31 +7403,36 @@ void gb_signal_het_fstat_score_one_source(
                              + (fs_carrier ? 0.0 : dr_);
             if (fs_carrier) {
                 // lA / ph are Re / Im of the derotated ratio: rotate back
-                const double cr = cos(dr_), sr = sin(dr_);
+                double sr, cr;
+                gb_sincos(dr_, &sr, &cr);
                 rk_re[(size_t) c * n_knots + k] = lA * cr - ph * sr;
                 rk_im[(size_t) c * n_knots + k] = lA * sr + ph * cr;
                 continue;
             }
             // NOTE: direct cos/sin, never gcmplx::polar (signed-rho NaN trap).
             const double amp = exp(lA);
-            rk_re[(size_t) c * n_knots + k] = amp * cos(ph);
-            rk_im[(size_t) c * n_knots + k] = amp * sin(ph);
+            double sph, cph;
+            gb_sincos(ph, &sph, &cph);
+            rk_re[(size_t) c * n_knots + k] = amp * cph;
+            rk_im[(size_t) c * n_knots + k] = amp * sph;
         }
         CUDA_SYNC_THREADS;
 
-        for (int c = 0; (band_len <= 0) && c < nchannels; ++c)
+        if (band_len <= 0)
         {
-            wdm_fit_cubic_spline(t_knots, rk_re + (size_t) c * n_knots,
-                                 cR1 + (size_t) c * n_knots,
-                                 cR2 + (size_t) c * n_knots,
-                                 cR3 + (size_t) c * n_knots,
-                                 B_b, pcr, n_knots, CUBIC_SPLINE_LINEAR_SPACING);
-            CUDA_SYNC_THREADS;
-            wdm_fit_cubic_spline(t_knots, rk_im + (size_t) c * n_knots,
-                                 cI1 + (size_t) c * n_knots,
-                                 cI2 + (size_t) c * n_knots,
-                                 cI3 + (size_t) c * n_knots,
-                                 B_b, pcr, n_knots, CUBIC_SPLINE_LINEAR_SPACING);
+            double *y_ptrs[6], *c1_ptrs[6], *c2_ptrs[6], *c3_ptrs[6];
+            int m_spl = 0;
+            for (int c = 0; c < nchannels; ++c) {
+                const size_t o = (size_t) c * n_knots;
+                y_ptrs[m_spl]  = rk_re + o; c1_ptrs[m_spl] = cR1 + o;
+                c2_ptrs[m_spl] = cR2   + o; c3_ptrs[m_spl] = cR3 + o;
+                ++m_spl;
+                y_ptrs[m_spl]  = rk_im + o; c1_ptrs[m_spl] = cI1 + o;
+                c2_ptrs[m_spl] = cI2   + o; c3_ptrs[m_spl] = cI3 + o;
+                ++m_spl;
+            }
+            gb_fit_uniform_cubic_splines(m_spl, n_knots, dt_knot,
+                                            y_ptrs, c1_ptrs, c2_ptrs, c3_ptrs, pcr);
             CUDA_SYNC_THREADS;
         }
 
@@ -7536,7 +7789,7 @@ void gb_signal_het_fstat_score_one_source(
 #ifdef __CUDACC__
 CUDA_KERNEL
 void gb_signal_het_fstat_get_ll_kernel(
-    GBTDIonTheFly *tdi_on_fly,
+    Orbits orbits_val, GBTDIConfigPOD tdi_pod, double T_val, double t_ref_val,
     double *N_out, double *M_out,
     unsigned long long *c0_mask_all,
     cmplx  *A0_all, cmplx *A1_all,
@@ -7554,9 +7807,13 @@ void gb_signal_het_fstat_get_ll_kernel(
 {
     extern CUDA_SHARED char shared_mem[];
 
+    Orbits orbits_local = orbits_val;
+    TDIConfig tdi_local(tdi_pod.unit_starts, tdi_pod.unit_lengths,
+                        tdi_pod.tdi_base_link, tdi_pod.tdi_link_combinations,
+                        tdi_pod.tdi_signs_in, tdi_pod.channels,
+                        tdi_pod.num_units, tdi_pod.num_channels);
     // device-local construction so the vtable is a DEVICE vtable
-    GBTDIonTheFly tof(tdi_on_fly->orbits, tdi_on_fly->tdi_config,
-                      tdi_on_fly->T, tdi_on_fly->t_ref);
+    GBTDIonTheFly tof(&orbits_local, &tdi_local, T_val, t_ref_val);
 
     for (int bin_i = BLOCK_START_X; bin_i < num_bin; bin_i += GRID_INCR_X)
     {
@@ -7577,17 +7834,15 @@ void gb_signal_het_fstat_get_ll_kernel(
             layer_df, dt, T_obs, t_start,
             nchannels, tdi_type, project_real);
 
-        // Sequential block reductions (block_reduce_scalar syncs at entry,
-        // so the shared cub temp storage is safely reused call to call).
         for (int k = 0; k < GB_FSTAT_N_FILTERS; ++k)
         {
-            const double s = block_reduce_scalar(N_partial[k]);
+            const double s = gb_block_sum_128(N_partial[k]);
             if (THREAD_ZERO)
                 N_out[(size_t) bin_i * GB_FSTAT_N_FILTERS + k] = 0.5 * s;
         }
         for (int k = 0; k < GB_FSTAT_N_M_UPPER; ++k)
         {
-            const double s = block_reduce_scalar(M_partial[k]);
+            const double s = gb_block_sum_128(M_partial[k]);
             if (THREAD_ZERO)
                 M_out[(size_t) bin_i * GB_FSTAT_N_M_UPPER + k] = 0.5 * s;
         }
@@ -7672,32 +7927,12 @@ void GBComputationGroup::gb_signal_het_fstat_get_ll_wrap(
         "Python driver's setup_fstat_references clamp reports the max "
         "supported SIGHET_NT_LAYER for this device.");
 
-    GBTDIonTheFly *gb_host = new GBTDIonTheFly(
-        tdi_on_fly->orbits, tdi_on_fly->tdi_config,
-        tdi_on_fly->T, tdi_on_fly->t_ref);
-
-    Orbits *d_orbits;
-    cudaMalloc(&d_orbits, sizeof(Orbits));
-    gpuErrchk(cudaMemcpy(d_orbits, tdi_on_fly->orbits, sizeof(Orbits),
-                         cudaMemcpyHostToDevice));
-
-    TDIConfig *d_tdi_config;
-    cudaMalloc(&d_tdi_config, sizeof(TDIConfig));
-    gpuErrchk(cudaMemcpy(d_tdi_config, tdi_on_fly->tdi_config,
-                         sizeof(TDIConfig), cudaMemcpyHostToDevice));
-
-    gb_host->orbits     = d_orbits;
-    gb_host->tdi_config = d_tdi_config;
-
-    GBTDIonTheFly *d_gb;
-    cudaMalloc(&d_gb, sizeof(GBTDIonTheFly));
-    gpuErrchk(cudaMemcpy(d_gb, gb_host, sizeof(GBTDIonTheFly),
-                         cudaMemcpyHostToDevice));
-
     // Opt-in already granted (checked) by gb_sighet_request_shared above.
     gb_signal_het_fstat_get_ll_kernel<<<num_bin, NUM_THREADS_HERE,
                                         shared_bytes>>>(
-        d_gb, N_out, M_out,
+        *tdi_on_fly->orbits, gb_make_tdi_pod(tdi_on_fly->tdi_config),
+        tdi_on_fly->T, tdi_on_fly->t_ref,
+        N_out, M_out,
         c0_mask_all, A0_all, A1_all, B0_all, B1_all,
         B0nc_all, B1nc_all,
         n_sparse_local_arr,
@@ -7712,11 +7947,6 @@ void GBComputationGroup::gb_signal_het_fstat_get_ll_wrap(
 
     cudaDeviceSynchronize();
     gpuErrchk(cudaGetLastError());
-
-    gpuErrchk(cudaFree(d_orbits));
-    gpuErrchk(cudaFree(d_tdi_config));
-    gpuErrchk(cudaFree(d_gb));
-    delete gb_host;
 #else
     std::vector<char> scratch(shared_bytes);
     for (int bin = 0; bin < num_bin; ++bin)
@@ -7825,38 +8055,61 @@ static inline int gb_lookup_lay_cap(int num_m_layers)
     return (c < GB_LOOKUP_LMAX) ? c : GB_LOOKUP_LMAX;
 }
 
-// The node stage's scratch (response, unwrap, spline solve) is dead once the
-// splines are built, so the coarse cache OVERLAYS it: the union is the larger.
+// Cold fallback for boundary layers (flag == 2) in the k_coarse path: kept
+// out-of-line on CUDA so td[4]/wd[4] and the 2-D B-spline loop do not inflate
+// register usage of the hot coarse pixel loop.
+#ifdef __CUDACC__
+__device__ __noinline__
+#endif
+static bool gb_lookup_eval_direct_fallback(const WDMLookupTableView &tab,
+                                           double fdot_lo, double fdot_hi,
+                                           double fdot_ref, double f_norm,
+                                           double *tc, double *ts,
+                                           double *tdc, double *tds)
+{
+    if (fdot_ref < fdot_lo || fdot_ref > fdot_hi) return false;
+    if (f_norm < tab.f_lo || f_norm > tab.f_hi) return false;
+    int td[4];
+    double wd[4];
+    if (!wdm_table_fdot_axis(tab, fdot_ref, td, wd)) return false;
+    return gb_lookup_table_cs_dcs(tab, td, wd, f_norm, tc, ts, tdc, tds);
+}
+
+// The node stage's scratch (t_cp, raw response, then overlaid PCR matrix
+// scratch) is dead once the splines are built, so the coarse cache OVERLAYS it.
 CUDA_CALLABLE_MEMBER
 static inline size_t gb_lookup_union_bytes(int n_nodes, int nchannels, int num_m_layers)
 {
     const size_t n = (size_t) n_nodes;
     const size_t kv = (size_t) 4 * gb_lookup_lay_cap(num_m_layers) * n * sizeof(double);
-    const size_t node = n * (size_t) nchannels * sizeof(cmplx)   /* tdi_cp */
-                      + n * sizeof(double) * (1      /* phi_un */
-                                              + 1    /* B */
-                                              + 8    /* pcr */
-                                              + 2)   /* flip, pjump */
-                      + n * sizeof(int) + n * sizeof(bool);
+    const size_t raw = n * sizeof(double)                       /* t_cp */
+                     + n * (size_t) nchannels * sizeof(cmplx)   /* tdi_cp */
+                     + n * sizeof(double);                      /* phi_un */
+    const size_t pcr = (size_t) 6 * n * sizeof(double);
+    const size_t node = (raw > pcr) ? raw : pcr;
     return (kv > node) ? kv : node;
 }
 
-// Dynamic shared bytes of one lookup block (mirrors the carve below). Blocks per
-// SM is what the latency-bound pixel stage lives on: ~425 B per node keeps 2
-// blocks / SM on a 228 KB SM up to ~260 nodes (2 yr at the 2.8-d auto spacing).
+// Dynamic shared bytes of one lookup block (mirrors the carve below).
 CUDA_CALLABLE_MEMBER
 static inline size_t gb_lookup_shared_bytes(int n_nodes, int nchannels, int num_m_layers)
 {
     const size_t n = (size_t) n_nodes;
     return N_PARAMS_MAX * sizeof(double)
          + (size_t) (2 + 2 * GB_LOOKUP_LMAX) * sizeof(int)  /* m_lo, n_lay, flag[], n_in[] */
-         + n * sizeof(double) * (1        /* t_cp */
-                                 + 4      /* dp spline */
+         + n * sizeof(double) * (4                          /* dp spline */
                                  + 8 * (size_t) nchannels)  /* Re / Im splines */
          + gb_lookup_union_bytes(n_nodes, nchannels, num_m_layers) + 16;
 }
 
 
+// Mode specialization eliminates dead branches & live registers across the
+// four call patterns of the lookup scorer:
+//   0: score (d_h, h_h, d_h_im)
+//   1: score without quadrature (d_h, h_h only -- skips hq & Cq contraction)
+//   2: fill_lookup (adds fac * h into fill_out -- skips hq, D, C, reduction)
+//   3: carrier-reference build (cref_dense / cref_c1 -- skips envelope splines)
+template <int Mode>
 CUDA_DEVICE
 static void gb_lookup_score_one_source(const GBLookupArgs &a, GBTDIonTheFly *tof,
                                        void *shared_mem, int bin_i,
@@ -7865,27 +8118,23 @@ static void gb_lookup_score_one_source(const GBLookupArgs &a, GBTDIonTheFly *tof
     const int n   = a.n_nodes;
     const int nch = a.nchannels;
     const int cap = gb_lookup_lay_cap(a.num_m_layers);
-    // carrier-reference mode: unit envelope -> no per-channel envelope splines
-    const bool cref = (a.cref_dense != nullptr);
+    constexpr bool want_dhim = (Mode == 0);
+    constexpr bool fill      = (Mode == 2);
+    constexpr bool cref      = (Mode == 3);
+    constexpr bool no_score  = fill || cref;
     char *cur = (char *) shared_mem;
     double *params_here = (double *) cur; cur += N_PARAMS_MAX * sizeof(double);
     int    *kmeta  = (int *) cur;    cur += (size_t) (2 + 2 * GB_LOOKUP_LMAX) * sizeof(int);
-    double *t_cp   = (double *) cur; cur += (size_t) n * sizeof(double);
     double *dp_y   = (double *) cur; cur += (size_t) n * sizeof(double);
     double *dp_c1  = (double *) cur; cur += (size_t) n * sizeof(double);
     double *dp_c2  = (double *) cur; cur += (size_t) n * sizeof(double);
     double *dp_c3  = (double *) cur; cur += (size_t) n * sizeof(double);
     double *wsp    = (double *) cur; cur += (size_t) 8 * nch * n * sizeof(double);
-    // union: node-stage scratch, then (after the splines) the coarse cache
+    // union: node-stage raw scratch, then PCR matrix scratch, then coarse cache Kv
     double *Kv     = (double *) cur;
+    double *t_cp   = (double *) cur; cur += (size_t) n * sizeof(double);
     cmplx  *tdi_cp = (cmplx *) cur;  cur += (size_t) nch * n * sizeof(cmplx);
-    double *phi_un = (double *) cur; cur += (size_t) n * sizeof(double);
-    double *B_b    = (double *) cur; cur += (size_t) n * sizeof(double);
-    double *pcr    = (double *) cur; cur += (size_t) 8 * n * sizeof(double);
-    double *flip   = (double *) cur; cur += (size_t) n * sizeof(double);
-    double *pjump  = (double *) cur; cur += (size_t) n * sizeof(double);
-    int    *count  = (int *) cur;    cur += (size_t) n * sizeof(int);
-    bool   *fix_c  = (bool *) cur;
+    double *phi_un = (double *) cur;
     // channel c's Re spline: wsp + (8c + 0..3) n, Im spline: wsp + (8c + 4..7) n
 #define GBLK_SPL(c, k) (wsp + ((size_t) 8 * (c) + (k)) * n)
 
@@ -7902,47 +8151,58 @@ static void gb_lookup_score_one_source(const GBLookupArgs &a, GBTDIonTheFly *tof
     const double two_pi_f0 = 2.0 * M_PI * f0;
     for (int i = THREAD_START_X; i < n; i += BLOCK_INCR_X)
         dp_y[i] = phi_un[i] - two_pi_f0 * t_cp[i];
-    CUDA_SYNC_THREADS;
-    wdm_fit_cubic_spline(t_cp, dp_y, dp_c1, dp_c2, dp_c3, B_b, pcr, n,
-                         CUBIC_SPLINE_LINEAR_SPACING);
-    CUDA_SYNC_THREADS;
-    for (int c = 0; c < (cref ? 0 : nch); ++c)
+    if (!cref)
     {
-        double *re_y = GBLK_SPL(c, 0), *im_y = GBLK_SPL(c, 4);
-        // signed amplitude + phase relative to the UN-heterodyned phi_ref (the
-        // extract's remainder(., 2 pi) unwrap needs it), then Re / Im
-        tof->new_extract_amplitude_and_phase(count, fix_c, flip, pjump, n,
-                                             re_y, im_y, &tdi_cp[c * n], phi_un);
-        CUDA_SYNC_THREADS;
-        tof->new_unwrap_phase(flip, n, im_y);
-        CUDA_SYNC_THREADS;
+        // Direct complex demodulation: w_c = conj(M_c) * exp(-i phi_un).
+        // Algebraically identical to new_extract_amplitude_and_phase +
+        // new_unwrap_phase + (amp*cos(ph), amp*sin(ph)) because the sign-flip
+        // (-1)^count and exp(i count pi) cancel identically and 2 pi unwraps
+        // leave cos/sin invariant. One shared sincos per node across all 3 channels.
         for (int k = THREAD_START_X; k < n; k += BLOCK_INCR_X)
         {
-            const double amp = re_y[k], ph = im_y[k];
-            re_y[k] = amp * cos(ph);
-            im_y[k] = amp * sin(ph);
+            const double v = remainder(phi_un[k], 2.0 * M_PI);
+            double sv, cv;
+            gb_sincos(v, &sv, &cv);
+            for (int c = 0; c < nch; ++c)
+            {
+                const cmplx Mv = tdi_cp[(size_t) c * n + k];
+                GBLK_SPL(c, 0)[k] =  Mv.real() * cv - Mv.imag() * sv;
+                GBLK_SPL(c, 4)[k] = -Mv.imag() * cv - Mv.real() * sv;
+            }
         }
-        CUDA_SYNC_THREADS;
-        wdm_fit_cubic_spline(t_cp, re_y, GBLK_SPL(c, 1), GBLK_SPL(c, 2), GBLK_SPL(c, 3),
-                             B_b, pcr, n, CUBIC_SPLINE_LINEAR_SPACING);
-        CUDA_SYNC_THREADS;
-        wdm_fit_cubic_spline(t_cp, im_y, GBLK_SPL(c, 5), GBLK_SPL(c, 6), GBLK_SPL(c, 7),
-                             B_b, pcr, n, CUBIC_SPLINE_LINEAR_SPACING);
-        CUDA_SYNC_THREADS;
     }
+    CUDA_SYNC_THREADS;
+
+    // t_cp / tdi_cp / phi_un are now dead: Kv[0..6n-1] serves as PCR scratch.
+    // Fit dp (+ 3x Re + 3x Im when !cref) in ONE shared uniform tridiagonal sweep.
+    {
+        double *y_ptrs[7], *c1_ptrs[7], *c2_ptrs[7], *c3_ptrs[7];
+        y_ptrs[0] = dp_y; c1_ptrs[0] = dp_c1; c2_ptrs[0] = dp_c2; c3_ptrs[0] = dp_c3;
+        int m_spl = 1;
+        if (!cref)
+        {
+            for (int c = 0; c < 3; ++c)
+            {
+                y_ptrs[m_spl]  = GBLK_SPL(c, 0); c1_ptrs[m_spl] = GBLK_SPL(c, 1);
+                c2_ptrs[m_spl] = GBLK_SPL(c, 2); c3_ptrs[m_spl] = GBLK_SPL(c, 3);
+                ++m_spl;
+                y_ptrs[m_spl]  = GBLK_SPL(c, 4); c1_ptrs[m_spl] = GBLK_SPL(c, 5);
+                c2_ptrs[m_spl] = GBLK_SPL(c, 6); c3_ptrs[m_spl] = GBLK_SPL(c, 7);
+                ++m_spl;
+            }
+        }
+        gb_fit_uniform_cubic_splines(m_spl, n, a.dt_node, y_ptrs, c1_ptrs, c2_ptrs, c3_ptrs, Kv);
+    }
+    CUDA_SYNC_THREADS;
 
     const int L = a.num_m_layers;
     const double inv2pi = 0.5 / M_PI;
+    const double inv_dt_node = 1.0 / a.dt_node;
+    const double inv_layer_df = 1.0 / a.layer_df;
 
     // ---- coarse table stage (k_coarse): read the table at the control points ----
-    // The carrier (f_ref, fdot_ref) of a GB moves slowly, so each layer's table
-    // value (c, s, dc/df, ds/df) is a smooth function of time: read it once per
-    // control point and interpolate at the pixels (4-point Lagrange). A layer
-    // whose table support starts / ends inside the span keeps per-pixel reads.
-    // kmeta = {m_lo, n_lay (0 = coarse off for this row), flag[j]: 0 out, 1 in, 2 mixed,
-    //          n_in[j]: control points inside the table support}
-    // Kv overlays the node-stage scratch: every thread is past the last spline fit
-    // (the sync above) before the first Kv write.
+    // Kv overlays the node-stage scratch (including t_cp): every thread is past
+    // the last spline fit (the sync above) before the first Kv write.
 #define GBLK_KV(q, j, k) Kv[(((size_t) (q) * cap + (j)) * n) + (k)]
     if (a.k_coarse)
     {
@@ -7952,16 +8212,22 @@ static void gb_lookup_score_one_source(const GBLookupArgs &a, GBTDIonTheFly *tof
             double fmin = 1e300, fmax = -1e300;
             for (int k = 0; k < n; ++k)
             {
-                const int sk = (k < n - 1) ? k : n - 2;
-                double v, d1, d2;
-                wdm_spline_derivs(dp_y, dp_c1, dp_c2, dp_c3, sk, t_cp[k] - t_cp[sk],
-                                  &v, &d1, &d2);
+                double d1;
+                if (k < n - 1)
+                {
+                    d1 = dp_c1[k];
+                }
+                else
+                {
+                    const int sk = n - 2;
+                    d1 = dp_c1[sk] + a.dt_node * (2.0 * dp_c2[sk] + 3.0 * a.dt_node * dp_c3[sk]);
+                }
                 const double f = d1 * inv2pi + f0;
                 fmin = (f < fmin) ? f : fmin;
                 fmax = (f > fmax) ? f : fmax;
             }
-            int m_lo = (int) floor(fmin / a.layer_df) - L;
-            int m_hi = (int) floor(fmax / a.layer_df) + L;
+            int m_lo = (int) floor(fmin * inv_layer_df) - L;
+            int m_hi = (int) floor(fmax * inv_layer_df) + L;
             if (m_lo < a.ind_min_f) m_lo = a.ind_min_f;
             if (m_hi > a.ind_max_f) m_hi = a.ind_max_f;
             const int n_lay = m_hi - m_lo + 1;
@@ -7976,10 +8242,18 @@ static void gb_lookup_score_one_source(const GBLookupArgs &a, GBTDIonTheFly *tof
         {
             const int j = idx / n, k = idx % n;
             const int m = m_lo + j;
-            const int sk = (k < n - 1) ? k : n - 2;
-            double v, d1, d2;
-            wdm_spline_derivs(dp_y, dp_c1, dp_c2, dp_c3, sk, t_cp[k] - t_cp[sk],
-                              &v, &d1, &d2);
+            double d1, d2;
+            if (k < n - 1)
+            {
+                d1 = dp_c1[k];
+                d2 = 2.0 * dp_c2[k];
+            }
+            else
+            {
+                const int sk = n - 2;
+                d1 = dp_c1[sk] + a.dt_node * (2.0 * dp_c2[sk] + 3.0 * a.dt_node * dp_c3[sk]);
+                d2 = 2.0 * dp_c2[sk] + 6.0 * a.dt_node * dp_c3[sk];
+            }
             const double f = d1 * inv2pi + f0, fdot = d2 * inv2pi;
             const double f_norm = f - (double) m * a.layer_df;
             double tc = 0.0, ts = 0.0, tdc = 0.0, tds = 0.0;
@@ -8014,8 +8288,6 @@ static void gb_lookup_score_one_source(const GBLookupArgs &a, GBTDIonTheFly *tof
                             : ((a.slab_lo != nullptr) ? a.slab_lo[n_slot] : a.ind_min_f);
     const size_t plane_d = (size_t) a.W_slab * a.Nt_active;
     const size_t plane_c = (size_t) a.W_invC * a.Nt_active;
-    const bool fill = (a.fill_out != nullptr);
-    const bool no_score = fill || cref;
     const double *Dbase = no_score ? nullptr : a.data + (size_t) d_slot * nch * plane_d;
     const double *Cbase = no_score ? nullptr
                                    : a.invC + (size_t) (mirror ? a.invC_row[n_slot] : n_slot)
@@ -8024,57 +8296,75 @@ static void gb_lookup_score_one_source(const GBLookupArgs &a, GBTDIonTheFly *tof
     double *Fbase = fill ? a.fill_out + (size_t) d_slot * nch * plane_d : nullptr;
     const double fac = fill ? a.factors[bin_i] : 0.0;
     const bool coarse = a.k_coarse && kmeta[1] > 0;
+    const int m_lo_c = coarse ? kmeta[0] : 0;
+    const int n_lay_c = coarse ? kmeta[1] : 0;
     double dh = 0.0, hh = 0.0, dhim = 0.0;
 
     for (int nl = THREAD_START_X; nl < a.Nt_active; nl += BLOCK_INCR_X)
     {
         const int n_abs = a.ind_min_t + nl;
         const double t = a.t0 + (double) n_abs * a.layer_dt;
-        int seg = (int) ((t - a.t_node0) / a.dt_node);
+        const double u_node = (t - a.t_node0) * inv_dt_node;
+        int seg = (int) u_node;
         if (seg < 0) seg = 0;
         if (seg > n - 2) seg = n - 2;
-        const double dx = t - t_cp[seg];
+        const double dx = (t - a.t_node0) - (double) seg * a.dt_node;
         double dpv, dp1, dp2;
         wdm_spline_derivs(dp_y, dp_c1, dp_c2, dp_c3, seg, dx, &dpv, &dp1, &dp2);
         const double f_ref = dp1 * inv2pi + f0;
         const double fdot_ref = dp2 * inv2pi;
-        int td[4];
-        double wd[4];
-        const bool fdot_ok = fdot_ref >= a.fdot_lo && fdot_ref <= a.fdot_hi
-                             && wdm_table_fdot_axis(a.tab, fdot_ref, td, wd);
-        if (!coarse && !fdot_ok) continue;
+
+        // Per-pixel fdot B-spline setup is ONLY needed on the non-coarse path;
+        // on the coarse path (~99% of production calls), flag==1 skips it completely.
+        int td_nc[4];
+        double wd_nc[4];
+        if (!coarse)
+        {
+            if (!(fdot_ref >= a.fdot_lo && fdot_ref <= a.fdot_hi
+                  && wdm_table_fdot_axis(a.tab, fdot_ref, td_nc, wd_nc)))
+                continue;
+        }
+
         // 4-point Lagrange weights at t on the control-point grid (coarse path)
         int j0 = seg - 1;
         if (j0 < 0) j0 = 0;
         if (j0 > n - 4) j0 = n - 4;
-        double lw[4] = {0.0, 0.0, 0.0, 0.0};
+        double lw0 = 0.0, lw1 = 0.0, lw2 = 0.0, lw3 = 0.0;
         if (coarse)
         {
-            const double xx = (t - t_cp[j0]) / a.dt_node;
-            lw[0] = -(xx - 1.0) * (xx - 2.0) * (xx - 3.0) / 6.0;
-            lw[1] = xx * (xx - 2.0) * (xx - 3.0) / 2.0;
-            lw[2] = -xx * (xx - 1.0) * (xx - 3.0) / 2.0;
-            lw[3] = xx * (xx - 1.0) * (xx - 2.0) / 6.0;
+            const double xx = u_node - (double) j0;
+            const double xm1 = xx - 1.0, xm2 = xx - 2.0, xm3 = xx - 3.0;
+            lw0 = -xm1 * xm2 * xm3 * (1.0 / 6.0);
+            lw1 =  xx  * xm2 * xm3 * 0.5;
+            lw2 = -xx  * xm1 * xm3 * 0.5;
+            lw3 =  xx  * xm1 * xm2 * (1.0 / 6.0);
         }
+
         // carrier phase: 2 pi frac(f0 t) keeps the big argument exact
         const double ft = f0 * t;
         const double phi = dpv + 2.0 * M_PI * (ft - floor(ft));
-        const double cphi = cos(phi), sphi = sin(phi);
+        double sphi, cphi;
+        gb_sincos(phi, &sphi, &cphi);
         double Wr[3], Wi[3], Vr[3], Vi[3];
-        for (int c = 0; c < (cref ? 0 : nch); ++c)
+        if (!cref)
         {
-            double rv, r1, r2, iv, i1, i2;
-            wdm_spline_derivs(GBLK_SPL(c, 0), GBLK_SPL(c, 1), GBLK_SPL(c, 2), GBLK_SPL(c, 3),
-                              seg, dx, &rv, &r1, &r2);
-            wdm_spline_derivs(GBLK_SPL(c, 4), GBLK_SPL(c, 5), GBLK_SPL(c, 6), GBLK_SPL(c, 7),
-                              seg, dx, &iv, &i1, &i2);
-            Wr[c] = rv * cphi - iv * sphi;
-            Wi[c] = rv * sphi + iv * cphi;
-            // V = -i wdot e^{i phi}
-            Vr[c] = i1 * cphi + r1 * sphi;
-            Vi[c] = i1 * sphi - r1 * cphi;
+            for (int c = 0; c < nch; ++c)
+            {
+                double rv, r1, iv, i1;
+                gb_spline_val_d1(GBLK_SPL(c, 0), GBLK_SPL(c, 1), GBLK_SPL(c, 2), GBLK_SPL(c, 3),
+                                 seg, dx, &rv, &r1);
+                gb_spline_val_d1(GBLK_SPL(c, 4), GBLK_SPL(c, 5), GBLK_SPL(c, 6), GBLK_SPL(c, 7),
+                                 seg, dx, &iv, &i1);
+                Wr[c] = rv * cphi - iv * sphi;
+                Wi[c] = rv * sphi + iv * cphi;
+                if (a.k1) {
+                    // V = -i wdot e^{i phi}
+                    Vr[c] = (i1 * cphi + r1 * sphi) * inv2pi;
+                    Vi[c] = (i1 * sphi - r1 * cphi) * inv2pi;
+                }
+            }
         }
-        const int m0 = (int) floor(f_ref / a.layer_df);
+        const int m0 = (int) floor(f_ref * inv_layer_df);
         for (int l = -L; l <= L; ++l)
         {
             const int m = m0 + l;
@@ -8083,27 +8373,36 @@ static void gb_lookup_score_one_source(const GBLookupArgs &a, GBTDIonTheFly *tof
             if (ml_d < 0 || ml_d >= a.W_slab) continue;
             if (!no_score && (ml_c < 0 || ml_c >= a.W_invC)) continue;
             if (cref && (m < ref_lo || m >= ref_lo + a.W_ref)) continue;
-            const double f_norm = f_ref - (double) m * a.layer_df;
             double tc, ts, tdc, tds;
-            const int jl = coarse ? m - kmeta[0] : -1;
-            const int flag = (coarse && jl >= 0 && jl < kmeta[1]) ? kmeta[2 + jl] : 2;
-            if (flag == 0) continue;
-            if (flag == 1)
+            if (coarse)
             {
-                tc = ts = tdc = tds = 0.0;
-                for (int q = 0; q < 4; ++q)
+                const int jl = m - m_lo_c;
+                const int flag = (jl >= 0 && jl < n_lay_c) ? kmeta[2 + jl] : 2;
+                if (flag == 0) continue;
+                if (flag == 1)
                 {
-                    tc  += lw[q] * GBLK_KV(0, jl, j0 + q);
-                    ts  += lw[q] * GBLK_KV(1, jl, j0 + q);
-                    tdc += lw[q] * GBLK_KV(2, jl, j0 + q);
-                    tds += lw[q] * GBLK_KV(3, jl, j0 + q);
+                    const double *p0 = &GBLK_KV(0, jl, j0);
+                    const double *p1 = &GBLK_KV(1, jl, j0);
+                    const double *p2 = &GBLK_KV(2, jl, j0);
+                    const double *p3 = &GBLK_KV(3, jl, j0);
+                    tc  = lw0 * p0[0] + lw1 * p0[1] + lw2 * p0[2] + lw3 * p0[3];
+                    ts  = lw0 * p1[0] + lw1 * p1[1] + lw2 * p1[2] + lw3 * p1[3];
+                    tdc = lw0 * p2[0] + lw1 * p2[1] + lw2 * p2[2] + lw3 * p2[3];
+                    tds = lw0 * p3[0] + lw1 * p3[1] + lw2 * p3[2] + lw3 * p3[3];
+                }
+                else
+                {
+                    const double f_norm = f_ref - (double) m * a.layer_df;
+                    if (!gb_lookup_eval_direct_fallback(a.tab, a.fdot_lo, a.fdot_hi,
+                                                        fdot_ref, f_norm, &tc, &ts, &tdc, &tds))
+                        continue;
                 }
             }
             else
             {
-                if (!fdot_ok) continue;
+                const double f_norm = f_ref - (double) m * a.layer_df;
                 if (f_norm < a.tab.f_lo || f_norm > a.tab.f_hi) continue;
-                if (!gb_lookup_table_cs_dcs(a.tab, td, wd, f_norm, &tc, &ts, &tdc, &tds))
+                if (!gb_lookup_table_cs_dcs(a.tab, td_nc, wd_nc, f_norm, &tc, &ts, &tdc, &tds))
                     continue;
             }
             // quarter-turn rule (WDMLookupTable.get_wdm_coeffs), on the derivative too
@@ -8113,9 +8412,6 @@ static void gb_lookup_score_one_source(const GBLookupArgs &a, GBTDIonTheFly *tof
             const double dcc = odd ? tds : tdc, dss = odd ? -tdc : tds;
             if (cref)
             {
-                // c0 = (cc + i ss) e^{i phi}: h = Re(c0 W) is the scorer's rule with
-                // W = e^{i phi}; c1 = -i / (2 pi layer_dt) (dcc + i dss) e^{i phi} is the
-                // K1 term with V = -i wdot e^{i phi}, dr = wdot layer_dt per pixel.
                 const cmplx eph(cphi, sphi);
                 const size_t o = ((size_t) bin_i * a.W_ref + (m - ref_lo)) * a.Nt_active + nl;
                 a.cref_dense[o] = cmplx(cc, ss) * eph;
@@ -8123,47 +8419,56 @@ static void gb_lookup_score_one_source(const GBLookupArgs &a, GBTDIonTheFly *tof
                     a.cref_c1[o] = cmplx(0.0, -inv2pi / a.layer_dt) * cmplx(dcc, dss) * eph;
                 continue;
             }
-            double h[3], hq[3], D[3];
-            for (int c = 0; c < nch; ++c)
-            {
-                h[c]  = cc * Wr[c] - ss * Wi[c];
-                hq[c] = cc * Wi[c] + ss * Wr[c];
-                if (a.k1) {
-                    h[c]  += (dcc * Vr[c] - dss * Vi[c]) * inv2pi;
-                    hq[c] += (dcc * Vi[c] + dss * Vr[c]) * inv2pi;
-                }
+            double h0 = cc * Wr[0] - ss * Wi[0];
+            double h1 = cc * Wr[1] - ss * Wi[1];
+            double h2 = cc * Wr[2] - ss * Wi[2];
+            if (a.k1) {
+                h0 += dcc * Vr[0] - dss * Vi[0];
+                h1 += dcc * Vr[1] - dss * Vi[1];
+                h2 += dcc * Vr[2] - dss * Vi[2];
             }
             if (fill)
             {
-                for (int c = 0; c < nch; ++c)
-                {
-                    double *dst = Fbase + (size_t) c * plane_d + (size_t) ml_d * a.Nt_active + nl;
+                const size_t pix_d = (size_t) ml_d * a.Nt_active + nl;
 #ifdef __CUDA_ARCH__
-                    atomicAdd(dst, fac * h[c]);     // rows may share a slot
+                atomicAdd(Fbase + 0 * plane_d + pix_d, fac * h0);
+                atomicAdd(Fbase + 1 * plane_d + pix_d, fac * h1);
+                atomicAdd(Fbase + 2 * plane_d + pix_d, fac * h2);
 #else
-                    *dst += fac * h[c];
+                Fbase[0 * plane_d + pix_d] += fac * h0;
+                Fbase[1 * plane_d + pix_d] += fac * h1;
+                Fbase[2 * plane_d + pix_d] += fac * h2;
 #endif
-                }
                 continue;
             }
-            for (int c = 0; c < nch; ++c)
-                D[c] = Dbase[(size_t) c * plane_d + (size_t) ml_d * a.Nt_active + nl];
-            // the XYZ inverse covariance is symmetric in its channel pair: read
-            // the 6 unique planes (00, 11, 22, 01, 02, 12) -- a quarter less
-            // traffic on the memory-bound contraction
+            const size_t pix_d = (size_t) ml_d * a.Nt_active + nl;
+            const double D0 = Dbase[0 * plane_d + pix_d];
+            const double D1 = Dbase[1 * plane_d + pix_d];
+            const double D2 = Dbase[2 * plane_d + pix_d];
             const size_t pix = (size_t) ml_c * a.Nt_active + nl;
             const double c00 = Cbase[0 * plane_c + pix], c11 = Cbase[4 * plane_c + pix];
             const double c22 = Cbase[8 * plane_c + pix], c01 = Cbase[1 * plane_c + pix];
             const double c02 = Cbase[2 * plane_c + pix], c12 = Cbase[5 * plane_c + pix];
-            const double Ch0 = c00 * h[0] + c01 * h[1] + c02 * h[2];
-            const double Ch1 = c01 * h[0] + c11 * h[1] + c12 * h[2];
-            const double Ch2 = c02 * h[0] + c12 * h[1] + c22 * h[2];
-            const double Cq0 = c00 * hq[0] + c01 * hq[1] + c02 * hq[2];
-            const double Cq1 = c01 * hq[0] + c11 * hq[1] + c12 * hq[2];
-            const double Cq2 = c02 * hq[0] + c12 * hq[1] + c22 * hq[2];
-            dh   += D[0] * Ch0 + D[1] * Ch1 + D[2] * Ch2;
-            hh   += h[0] * Ch0 + h[1] * Ch1 + h[2] * Ch2;
-            dhim += D[0] * Cq0 + D[1] * Cq1 + D[2] * Cq2;
+            const double Ch0 = c00 * h0 + c01 * h1 + c02 * h2;
+            const double Ch1 = c01 * h0 + c11 * h1 + c12 * h2;
+            const double Ch2 = c02 * h0 + c12 * h1 + c22 * h2;
+            dh += D0 * Ch0 + D1 * Ch1 + D2 * Ch2;
+            hh += h0 * Ch0 + h1 * Ch1 + h2 * Ch2;
+            if (want_dhim)
+            {
+                double hq0 = cc * Wi[0] + ss * Wr[0];
+                double hq1 = cc * Wi[1] + ss * Wr[1];
+                double hq2 = cc * Wi[2] + ss * Wr[2];
+                if (a.k1) {
+                    hq0 += dcc * Vi[0] + dss * Vr[0];
+                    hq1 += dcc * Vi[1] + dss * Vr[1];
+                    hq2 += dcc * Vi[2] + dss * Vr[2];
+                }
+                const double Cq0 = c00 * hq0 + c01 * hq1 + c02 * hq2;
+                const double Cq1 = c01 * hq0 + c11 * hq1 + c12 * hq2;
+                const double Cq2 = c02 * hq0 + c12 * hq1 + c22 * hq2;
+                dhim += D0 * Cq0 + D1 * Cq1 + D2 * Cq2;
+            }
         }
     }
 #undef GBLK_SPL
@@ -8175,38 +8480,78 @@ static void gb_lookup_score_one_source(const GBLookupArgs &a, GBTDIonTheFly *tof
 
 
 #ifdef __CUDACC__
-CUDA_KERNEL
-void gb_lookup_get_ll_kernel(GBTDIonTheFly *tdi_on_fly, GBLookupArgs a)
+// Blocks per multiprocessor that the compiler makes room for. With 4 blocks of 128 threads
+// each thread has 128 registers. For the V100, Turing and A100 GPUs the response function
+// that this kernel calls needs up to 138, and the linker refuses; 3 blocks leave 168.
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 860)
+#define GB_LOOKUP_MIN_BLOCKS 3
+#else
+#define GB_LOOKUP_MIN_BLOCKS 4
+#endif
+template <int Mode>
+__global__ __launch_bounds__(NUM_THREADS_HERE, GB_LOOKUP_MIN_BLOCKS)
+void gb_lookup_get_ll_kernel(Orbits orbits_val, GBTDIConfigPOD tdi_pod,
+                             double T_val, double t_ref_val, GBLookupArgs a)
 {
     extern CUDA_SHARED char shared_mem[];
-    CUDA_SHARED double d_h_tmp[NUM_THREADS_HERE];
-    CUDA_SHARED double h_h_tmp[NUM_THREADS_HERE];
-    GBTDIonTheFly tof(tdi_on_fly->orbits, tdi_on_fly->tdi_config,
-                      tdi_on_fly->T, tdi_on_fly->t_ref);
+    Orbits orbits_local = orbits_val;
+    TDIConfig tdi_local(tdi_pod.unit_starts, tdi_pod.unit_lengths,
+                        tdi_pod.tdi_base_link, tdi_pod.tdi_link_combinations,
+                        tdi_pod.tdi_signs_in, tdi_pod.channels,
+                        tdi_pod.num_units, tdi_pod.num_channels);
+    GBTDIonTheFly tof(&orbits_local, &tdi_local, T_val, t_ref_val);
     for (int bin_i = BLOCK_START_X; bin_i < a.num_bin; bin_i += GRID_INCR_X)
     {
         double dh = 0.0, hh = 0.0, dhim = 0.0;
-        gb_lookup_score_one_source(a, &tof, (void *) shared_mem, bin_i, &dh, &hh, &dhim);
-        const int tid = threadIdx.x;
-        d_h_tmp[tid] = dh;
-        h_h_tmp[tid] = hh;
-        CUDA_SYNC_THREADS;
-        const double dh_sum = block_reduce(d_h_tmp);
-        const double hh_sum = block_reduce(h_h_tmp);
-        double dhim_sum = 0.0;
-        if (a.d_h_im_out != nullptr)
+        gb_lookup_score_one_source<Mode>(a, &tof, (void *) shared_mem, bin_i, &dh, &hh, &dhim);
+        if (Mode == 0 || Mode == 1)
         {
-            d_h_tmp[tid] = dhim;
-            dhim_sum = block_reduce(d_h_tmp);
-        }
-        if (THREAD_ZERO && a.d_h_out != nullptr)
-        {
-            a.d_h_out[bin_i] = dh_sum;
-            a.h_h_out[bin_i] = hh_sum;
-            if (a.d_h_im_out != nullptr) a.d_h_im_out[bin_i] = dhim_sum;
+            const double dh_sum = gb_block_sum_128(dh);
+            const double hh_sum = gb_block_sum_128(hh);
+            double dhim_sum = 0.0;
+            if (Mode == 0)
+                dhim_sum = gb_block_sum_128(dhim);
+            if (THREAD_ZERO)
+            {
+                a.d_h_out[bin_i] = dh_sum;
+                a.h_h_out[bin_i] = hh_sum;
+                if (Mode == 0) a.d_h_im_out[bin_i] = dhim_sum;
+            }
         }
         CUDA_SYNC_THREADS;
     }
+}
+
+template <int Mode>
+static void gb_lookup_launch_mode(GBTDIonTheFly *tdi_on_fly, const GBLookupArgs &a,
+                                  size_t shared_bytes)
+{
+    gb_sighet_request_shared(
+        gb_lookup_get_ll_kernel<Mode>, shared_bytes,
+        "gb_lookup_get_ll",
+        "Lower n_nodes or num_m_layers.");
+    if (getenv("GB_LOOKUP_VERBOSE") != nullptr)
+    {
+        int blocks_per_sm = 0;
+        cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+            &blocks_per_sm, gb_lookup_get_ll_kernel<Mode>, NUM_THREADS_HERE, shared_bytes);
+        int nregs = 0;
+        cudaFuncAttributes attr;
+        if (cudaFuncGetAttributes(&attr, gb_lookup_get_ll_kernel<Mode>) == cudaSuccess)
+            nregs = attr.numRegs;
+        printf("[gb lookup] n_nodes=%d  layer cap=%d  shared=%.1f KB  regs/thread=%d  "
+               "blocks/SM=%d  %s\n",
+               a.n_nodes, gb_lookup_lay_cap(a.num_m_layers), (double) shared_bytes / 1024.0,
+               nregs, blocks_per_sm,
+               (Mode == 3) ? "carrier-ref" : (Mode == 2) ? "fill" : "score");
+        fflush(stdout);
+    }
+    const int grid_x = (a.num_bin < 65535) ? a.num_bin : 65535;
+    gb_lookup_get_ll_kernel<Mode><<<grid_x, NUM_THREADS_HERE, shared_bytes>>>(
+        *tdi_on_fly->orbits, gb_make_tdi_pod(tdi_on_fly->tdi_config),
+        tdi_on_fly->T, tdi_on_fly->t_ref, a);
+    cudaDeviceSynchronize();
+    gpuErrchk(cudaGetLastError());
 }
 #endif
 
@@ -8223,58 +8568,41 @@ void GBComputationGroup::gb_lookup_get_ll_wrap(GBTDIonTheFly *tdi_on_fly, GBLook
     const size_t shared_bytes = gb_lookup_shared_bytes(a.n_nodes, a.nchannels, a.num_m_layers);
 
 #ifdef __CUDACC__
-    GBTDIonTheFly *gb_host = new GBTDIonTheFly(
-        tdi_on_fly->orbits, tdi_on_fly->tdi_config, tdi_on_fly->T, tdi_on_fly->t_ref);
-    Orbits *d_orbits;
-    gpuErrchk(cudaMalloc(&d_orbits, sizeof(Orbits)));
-    gpuErrchk(cudaMemcpy(d_orbits, tdi_on_fly->orbits, sizeof(Orbits), cudaMemcpyHostToDevice));
-    TDIConfig *d_tdi_config;
-    gpuErrchk(cudaMalloc(&d_tdi_config, sizeof(TDIConfig)));
-    gpuErrchk(cudaMemcpy(d_tdi_config, tdi_on_fly->tdi_config, sizeof(TDIConfig),
-                         cudaMemcpyHostToDevice));
-    gb_host->orbits = d_orbits;
-    gb_host->tdi_config = d_tdi_config;
-    GBTDIonTheFly *d_gb;
-    gpuErrchk(cudaMalloc(&d_gb, sizeof(GBTDIonTheFly)));
-    gpuErrchk(cudaMemcpy(d_gb, gb_host, sizeof(GBTDIonTheFly), cudaMemcpyHostToDevice));
-    if (shared_bytes > 48 * 1024)
-        cudaFuncSetAttribute(gb_lookup_get_ll_kernel,
-                             cudaFuncAttributeMaxDynamicSharedMemorySize, (int) shared_bytes);
-    if (getenv("GB_LOOKUP_VERBOSE") != nullptr)
-    {
-        int blocks_per_sm = 0;
-        cudaOccupancyMaxActiveBlocksPerMultiprocessor(
-            &blocks_per_sm, gb_lookup_get_ll_kernel, NUM_THREADS_HERE, shared_bytes);
-        int nregs = 0;
-        cudaFuncAttributes attr;
-        if (cudaFuncGetAttributes(&attr, gb_lookup_get_ll_kernel) == cudaSuccess)
-            nregs = attr.numRegs;
-        printf("[gb lookup] n_nodes=%d  layer cap=%d  shared=%.1f KB  regs/thread=%d  "
-               "blocks/SM=%d  %s\n",
-               a.n_nodes, gb_lookup_lay_cap(a.num_m_layers), (double) shared_bytes / 1024.0,
-               nregs, blocks_per_sm,
-               (a.cref_dense != nullptr) ? "carrier-ref" : (a.fill_out != nullptr) ? "fill" : "score");
-        fflush(stdout);
-    }
-    const int grid_x = (a.num_bin < 65535) ? a.num_bin : 65535;
-    gb_lookup_get_ll_kernel<<<grid_x, NUM_THREADS_HERE, shared_bytes>>>(d_gb, a);
-    cudaDeviceSynchronize();
-    gpuErrchk(cudaGetLastError());
-    gpuErrchk(cudaFree(d_orbits));
-    gpuErrchk(cudaFree(d_tdi_config));
-    gpuErrchk(cudaFree(d_gb));
-    delete gb_host;
+    if (a.cref_dense != nullptr)
+        gb_lookup_launch_mode<3>(tdi_on_fly, a, shared_bytes);
+    else if (a.fill_out != nullptr)
+        gb_lookup_launch_mode<2>(tdi_on_fly, a, shared_bytes);
+    else if (a.d_h_im_out != nullptr)
+        gb_lookup_launch_mode<0>(tdi_on_fly, a, shared_bytes);
+    else
+        gb_lookup_launch_mode<1>(tdi_on_fly, a, shared_bytes);
 #else
     std::vector<char> scratch(shared_bytes);
-    for (int bin = 0; bin < a.num_bin; ++bin)
-    {
-        double dh = 0.0, hh = 0.0, dhim = 0.0;
-        gb_lookup_score_one_source(a, tdi_on_fly, (void *) scratch.data(), bin,
-                                   &dh, &hh, &dhim);
-        if (a.d_h_out == nullptr) continue;     // fill mode
-        a.d_h_out[bin] = dh;
-        a.h_h_out[bin] = hh;
-        if (a.d_h_im_out != nullptr) a.d_h_im_out[bin] = dhim;
+    if (a.cref_dense != nullptr) {
+        for (int bin = 0; bin < a.num_bin; ++bin) {
+            double dh = 0.0, hh = 0.0, dhim = 0.0;
+            gb_lookup_score_one_source<3>(a, tdi_on_fly, (void *) scratch.data(), bin, &dh, &hh, &dhim);
+        }
+    } else if (a.fill_out != nullptr) {
+        for (int bin = 0; bin < a.num_bin; ++bin) {
+            double dh = 0.0, hh = 0.0, dhim = 0.0;
+            gb_lookup_score_one_source<2>(a, tdi_on_fly, (void *) scratch.data(), bin, &dh, &hh, &dhim);
+        }
+    } else if (a.d_h_im_out != nullptr) {
+        for (int bin = 0; bin < a.num_bin; ++bin) {
+            double dh = 0.0, hh = 0.0, dhim = 0.0;
+            gb_lookup_score_one_source<0>(a, tdi_on_fly, (void *) scratch.data(), bin, &dh, &hh, &dhim);
+            a.d_h_out[bin] = dh;
+            a.h_h_out[bin] = hh;
+            a.d_h_im_out[bin] = dhim;
+        }
+    } else {
+        for (int bin = 0; bin < a.num_bin; ++bin) {
+            double dh = 0.0, hh = 0.0, dhim = 0.0;
+            gb_lookup_score_one_source<1>(a, tdi_on_fly, (void *) scratch.data(), bin, &dh, &hh, &dhim);
+            a.d_h_out[bin] = dh;
+            a.h_h_out[bin] = hh;
+        }
     }
 #endif
 }
