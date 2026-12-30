@@ -70,12 +70,11 @@ The user-facing write-up is `docs/source/user/likelihood_path.rst`.
   through `for_band_engine`, which inherits the delegate's backend.
 - `hessian_wdm` raises on every backend (excluded from the API docs); it is kept for
   the gradient move that is planned.
-- `examples/GBGPU_tutorial.ipynb` (copied into `docs/source/` by `conf.py`)
-  still builds `GBGPU` without `orbits` and calls `information_matrix` with an
-  outdated signature; `examples/fast_likelihood_tutorial.ipynb` still calls
-  `GBSignalHetComputations` "on the roadmap". `tests/test_gbgpu.py` /
-  `tests/test_thirdbody.py` use the retired `EqualArmlengthOrbits(use_gpu=...)`
-  kwarg. Notebooks and tests are stale on dev.
+- `examples/GBGPU_tutorial.ipynb` (copied into `docs/source/` by `conf.py`) is
+  stored with its outputs; `tests/test_tutorial.py` runs its cells. Run it again
+  and store it when an interface that it uses changes.
+- `tests/test_gbgpu.py` and `tests/test_thirdbody.py` pass `use_gpu=...` to
+  `EqualArmlengthOrbits`, which takes it and ignores it.
 
 **Build infrastructure:**
 - GBGPU's CMakeLists consumes LAT's `Detector.cu`, `Detector.hpp`, `global.hpp`
