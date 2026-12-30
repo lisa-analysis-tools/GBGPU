@@ -401,11 +401,10 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         Raises:
             ValueError: If ``[t0_abs, t0_abs + T]`` exceeds the orbit time range
-                (``orbits.sc_t_base`` when present, else ``orbits.t_base``).
+                (``orbits.sc_t_base`` when present, else ``orbits.t_base``), or if
+                ``*args`` is non-empty on :class:`GBGPU`, which has no extra parameters.
             KeyError: For an unknown ``window``.
             AssertionError: If ``window`` is ``None`` and ``window_alpha != 0``.
-            TypeError: If ``*args`` is non-empty on :class:`GBGPU`, whose
-                ``prepare_additional_args`` returns (does not raise) a ``ValueError``.
 
         Note:
             Attributes set: ``XYZf`` and ``AETf``, complex ``xp`` arrays of shape
@@ -3661,10 +3660,8 @@ class GBGPU(GBGPUBase):
         Args:
             *args: The extra per-binary parameters.
 
-        Returns:
-            ValueError: :class:`GBGPU` has no extra parameters and RETURNS (does not raise)
-            a ``ValueError`` instance; unpacking it later in :meth:`run_wave` raises
-            ``TypeError``.
+        Raises:
+            ValueError: Always, on :class:`GBGPU` itself, which has no extra parameters.
         """
         raise ValueError(
             "If providing more args than the base args, must be a class derived from GBGPUBase with an adjusted 'prepare_additional_args' method."
