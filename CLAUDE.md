@@ -69,9 +69,8 @@ The user-facing write-up is `docs/source/user/likelihood_path.rst`.
 - `GBGPU(...)` requires `orbits` (`None` raises `ValueError`).
 - The `GBSignalHetComputations` constructor is CPU only (`"cpu"`); CUDA goes
   through `for_band_engine`, which inherits the delegate's backend.
-- `GBGPU.get_chi_sqared`, `hessian_wdm`, `utils/config.py` and
-  `utils/citations.py` are broken / dead (TODO-tagged, excluded from the API
-  docs); `gbgpu.__all__` lists names that do not exist.
+- `hessian_wdm` raises on every backend (excluded from the API docs); it is kept for
+  the gradient move that is planned.
 - `examples/GBGPU_tutorial.ipynb` (copied into `docs/source/` by `conf.py`)
   still builds `GBGPU` without `orbits` and calls `information_matrix` with an
   outdated signature; `examples/fast_likelihood_tutorial.ipynb` still calls

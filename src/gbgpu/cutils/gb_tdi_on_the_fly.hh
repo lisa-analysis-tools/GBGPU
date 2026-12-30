@@ -508,27 +508,16 @@ class GBComputationGroup{
         double edge_frac,
         double *d_h_add_im_out = nullptr, double *add_remove_im_out = nullptr);
 
-    // Chain-rule parameter gradients of the two FD likelihood kernels.
-    // Same convention as the WDM counterparts:
+    // Chain-rule parameter gradient of the FD likelihood kernel, with the
+    // convention of its WDM counterpart:
     //   grad_out             (num_bin, nparams)  -- dL/dtheta for get_ll
-    //   grad_{add,remove}_out (num_bin, nparams) -- d(ll_diff)/d(theta_{add,remove})
-    // Per-parameter central-FD step is supplied via ``param_eps_*`` arrays
+    // Per-parameter central-FD step is supplied via ``param_eps``
     // (length nparams).  Passing eps_k <= 0 freezes parameter k (grad stays 0).
-    // Both routines are CPU-fully-wired; the GPU branch prints a TODO and
-    // returns (matching gb_fd_swap_ll_wrap's status).
+    // CPU only: on a GPU it throws, as gb_fd_swap_ll_wrap does.
     void gb_fd_get_ll_grad_wrap(double *grad_out,
         Orbits* orbits, TDIConfig *tdi_config, FDDomain *fd,
         double *params_all, int *data_index_all, int *noise_index_all,
         double *param_eps,
-        int num_bin, int nparams, double T, double t_start, double t_ref,
-        int N_sparse, int nchannels, int tdi_type);
-
-    void gb_fd_swap_ll_grad_wrap(
-        double *grad_add_out, double *grad_remove_out,
-        Orbits* orbits, TDIConfig *tdi_config, FDDomain *fd,
-        double *params_add_all, double *params_remove_all,
-        int *data_index_all, int *noise_index_all,
-        double *param_eps_add, double *param_eps_remove,
         int num_bin, int nparams, double T, double t_start, double t_ref,
         int N_sparse, int nchannels, int tdi_type);
 
