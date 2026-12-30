@@ -44,9 +44,10 @@ dependencies = [
   "tqdm",
   "wrapt",
   # NOTE (2026-06-10): the CUDA backends now import gbt_backend_<flavor>.interp
-  # at load time (GBT is the single registrant for CubicSplineWrap). Once
-  # GPUBackendTools publishes cuda plugin wheels, add a #@DEPS_GBTCUDA@
-  # placeholder here + a sed step in publish.yml mirroring #@DEPS_CUPYCUDA@.
+  # at load time (GBT is the single registrant for CubicSplineWrap).
+  # In a plug-in, publish.yml replaces the next four lines with its requirements.
+  #@DEPS_GBTCUDA@,
+  #@DEPS_LISATOOLSCUDA@,
   #@DEPS_CUPYCUDA@,
   #@DEPS_GBGPUCORE@,
 ]
@@ -93,7 +94,7 @@ version_file = "src/gbgpu/_version.py"
 #@FALLBACK_VERSION@
 
 [tool.scikit-build]
-wheel.packages = ["src/gbgpu"]
+wheel.packages = ["src/gbgpu"] #@SKIP_PLUGIN@
 metadata.version.provider = "scikit_build_core.metadata.setuptools_scm"
 sdist.include = [
   "src/gbgpu/_version.py",
@@ -101,7 +102,6 @@ sdist.include = [
   "src/gbgpu_backend_cuda11x/git_version.py",
   "src/gbgpu_backend_cuda12x/git_version.py",
   "src/gbgpu_backend_cuda13x/git_version.py",
-  "tests/"
 ]
 sdist.exclude = [
   ".devcontainer/",
@@ -113,7 +113,12 @@ sdist.exclude = [
   ".gitignore",
   ".pre-commit-config.yaml",
   "src/gbgpu/_editable.py",
-  "tests/base.py",
+  "src/gbgpu/git_version.py.in",
+  # Kept in the repository only; tools/check_wheels.py stops a release that holds more
+  "/scripts/",
+  "/tests/",
+  "/MANIFEST.in",
+  "/new_install_procedure.txt",
 ]
 
 wheel.exclude = [
@@ -124,10 +129,10 @@ wheel.exclude = [
   "**.h",
   "**.hpp",
   "**/CMakeLists.txt",
-  "lib/pkgconfig",
-  "lib/cmake",
-  "lib/*.so",
-  "lib/*.a",
+  # Installed by the LAPACK sources, if the build fetched them (GBT_LAPACKE_FETCH)
+  "/include/",
+  "/lib/",
+  "/lib64/",
 ]
 
 [tool.pyproject-fmt]
