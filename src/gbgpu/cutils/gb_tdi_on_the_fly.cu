@@ -1638,7 +1638,10 @@ void GBComputationGroup::gb_fd_swap_ll_wrap(
     (void) t_start; (void) t_ref; (void) N_sparse;
     (void) nchannels; (void) tdi_type; (void) tukey_alpha; (void) edge_frac;
     (void) d_h_add_im_out; (void) add_remove_im_out;
-    printf("gb_fd_swap_ll_wrap GPU path not implemented yet.\n");
+    // It used to print a line and leave the results at zero.
+    throw std::runtime_error(
+        "[gb_fd_swap_ll_wrap] is not implemented on a GPU. Construct the Python class with "
+        "force_backend=\"cpu\".");
 #else
     int shared_bytes = tof.get_gb_fd_buffer_size(N_sparse, nchannels);
     char *shared_mem_a = new char[shared_bytes];
@@ -1874,7 +1877,10 @@ void GBComputationGroup::gb_fd_get_ll_grad_wrap(double *grad_out,
     (void) num_bin; (void) nparams; (void) T;
     (void) t_start; (void) t_ref; (void) N_sparse;
     (void) nchannels; (void) tdi_type; (void) log2N;
-    printf("gb_fd_get_ll_grad_wrap GPU path not implemented yet.\n");
+    // It used to print a line and leave the results at zero.
+    throw std::runtime_error(
+        "[gb_fd_get_ll_grad_wrap] is not implemented on a GPU. Construct the Python class with "
+        "force_backend=\"cpu\".");
 #else
     GBTDIonTheFly tof(orbits, tdi_config, T, t_ref);
     int shared_bytes = tof.get_gb_fd_buffer_size(N_sparse, nchannels);
@@ -1990,7 +1996,10 @@ void GBComputationGroup::gb_fd_swap_ll_grad_wrap(
     (void) num_bin; (void) nparams; (void) T;
     (void) t_start; (void) t_ref; (void) N_sparse;
     (void) nchannels; (void) tdi_type; (void) log2N;
-    printf("gb_fd_swap_ll_grad_wrap GPU path not implemented yet.\n");
+    // It used to print a line and leave the results at zero.
+    throw std::runtime_error(
+        "[gb_fd_swap_ll_grad_wrap] is not implemented on a GPU. Construct the Python class with "
+        "force_backend=\"cpu\".");
 #else
     GBTDIonTheFly tof(orbits, tdi_config, T, t_ref);
     int shared_bytes = tof.get_gb_fd_buffer_size(N_sparse, nchannels);

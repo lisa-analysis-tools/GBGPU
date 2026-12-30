@@ -2,15 +2,19 @@
 #define CUFFTDX_EXAMPLE_COMMON_HPP_
 
 #include <cuda_runtime_api.h>
+#include <stdexcept>
+#include <string>
 #include "SharedMemoryGBGPU.hpp"
 
+// Both throw; the Python bindings turn that into a RuntimeError. The names come from the
+// cuFFTDx examples, where they ended the process.
 #ifndef CUDA_CHECK_AND_EXIT
 #    define CUDA_CHECK_AND_EXIT(error)                                                                      \
         {                                                                                                   \
             auto status = static_cast<cudaError_t>(error);                                                  \
-            if (status != cudaSuccess) {                                                    throw std::invalid_argument(cudaGetErrorString(status) );                \
-                /*std::cout << cudaGetErrorString(status) << " " << __FILE__ << ":" << __LINE__ << std::endl; \
-                std::exit(status);*/                                                                          \
+            if (status != cudaSuccess) {                                                                    \
+                throw std::runtime_error(std::string("CUDA: ") + cudaGetErrorString(status) + " " +         \
+                                         __FILE__ + ":" + std::to_string(__LINE__));                        \
             }                                                                                               \
         }
 #endif // CUDA_CHECK_AND_EXIT
@@ -20,8 +24,8 @@
         {                                                                                                   \
             auto status = static_cast<cufftResult>(error);                                                  \
             if (status != CUFFT_SUCCESS) {                                                                  \
-                std::cout << status << " " << __FILE__ << ":" << __LINE__ << std::endl;                \
-                std::exit(status);                                                                          \
+                throw std::runtime_error("cuFFT error " + std::to_string(static_cast<int>(status)) + " " +  \
+                                         __FILE__ + ":" + std::to_string(__LINE__));                        \
             }                                                                                               \
         }
 #endif // CUFFT_CHECK_AND_EXIT
