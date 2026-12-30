@@ -125,9 +125,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             ``(package, flavor)`` tuple are also accepted (see
             :class:`gbgpu.parallelbase.GBGPUParallelModule`). The backend must carry the
             GB ``sharedmem`` wrap. Default ``None`` takes the first loadable entry of
-            :meth:`supported_backends`; those are bare flavors, which resolve to the first
-            registered backend of that flavor (``gbt_*`` when gpubackendtools registered
-            first), not necessarily a ``gbgpu_*`` one, so pass a flavor explicitly.
+            :meth:`supported_backends`: a GPU if there is one, else the CPU.
         t0 (float, optional): Absolute time [s] of the start of the observation window:
             spacecraft positions are evaluated at ``t0 + linspace(0, T, N, endpoint=False)``
             and the source parameters are defined there. Default ``None`` uses
@@ -227,12 +225,9 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         """Backend candidates for ``force_backend=None``, most preferred first.
 
         Returns:
-            list[str]: The BARE flavors ``["cuda13x", "cuda12x", "cuda11x", "cpu"]``
-            (:meth:`~gpubackendtools.parallelbase.ParallelModuleBase.GPU_RECOMMENDED`),
-            without the ``gbgpu_`` prefix, so the default pick can land on another
-            package's backend (see the class ``force_backend`` argument).
+            list[str]: ``gbgpu_cuda13x``, ``gbgpu_cuda12x``, ``gbgpu_cuda11x``, ``gbgpu_cpu``.
         """
-        return cls.GPU_RECOMMENDED()
+        return [cls._BACKEND_PREFIX + "_" + flavor for flavor in cls.GPU_RECOMMENDED()]
 
     # ---- CPU/GPU dispatch helpers ----
     # `self.gpus is None` -> CPU mode (or single-GPU on a single-device
@@ -2615,19 +2610,14 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             ``len(arange(0, fmax + df, df))``.
 
         Raises:
-            ValueError: If ``T`` exceeds ``orbits.t_base.max()``, or from :meth:`run_wave`.
+            ValueError: From :meth:`run_wave`, also when the observation, from its start
+                time on, is not covered by the orbits.
         """
 
         # get binspacing
         if fmax is None:
             fmax = 1 / (2 * dt)
         
-        # TODO: change to t0 since this is orbit related
-        if T > self.orbits.t_base.max():
-            raise ValueError(
-                f"Observation time ({T}) is larger than length of time in orbital information ({self.orbits.t_base.max()})"
-            )
-
         # adjust inputs for run wave
         N_obs = int(T / dt)
         T = N_obs * dt

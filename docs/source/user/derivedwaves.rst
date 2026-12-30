@@ -45,8 +45,7 @@ Third-body utility functions
 ****************************
 
 :func:`~gbgpu.thirdbody.third_body_factors` and :func:`~gbgpu.thirdbody.get_T2` convert
-physical triple parameters to the ``(A2, varpi, T2)`` inputs. See the warning in
-:func:`~gbgpu.thirdbody.third_body_factors`: as written it stops with ``NameError``.
+physical triple parameters to the ``(A2, varpi, T2)`` inputs.
 
 .. autofunction:: gbgpu.thirdbody.third_body_factors
 

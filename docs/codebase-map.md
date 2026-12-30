@@ -39,7 +39,7 @@ only in the warm-start referee and on the monitor (CPU). User-facing write-up:
 | `src/gbgpu/jax/` | JAX mirror: `sources/ucb.py` (`JaxUCBSource`), `wdm/{kernels,heterodyne_kernels,signal_het_kernels,fast_inner_heterodyne,computation_group}.py`, `tdi_on_the_fly.py`, `wrappers.py`. Gated on `import jax`; no `gbgpu_jax` backend is registered. `wrappers.py` and `computation_group.py` are unwired adapters (only a LAT dev script uses `GBComputationGroupWrapJAX`); `tdi_on_the_fly.sobbh_run_wave_tdi` / `wrappers.SOBBHTDIonTheFlyWrapJAX` import the removed `gbgpu.jax.sources.sobbh` (now `bbhx.jax.sources.sobbh`). |
 | `tests/` | `test_gbgpu.py` (classic `GBGPU` waveform smoke test), `test_thirdbody.py`, and the sig-het / lookup suites: `test_sighet_cp_reim.py` (control-point representations, v5 ratio deltas), `test_sighet_carrier_collapse.py` (carrier fold: moments, B2 / c1 exactness, sym / collapsed / full layouts, negative controls), `test_sighet_fstat_carrier.py`, `test_gb_lookup_kernel.py`, `test_lookup_information_matrix.py` (lookup Gram vs the exact-template Gram, engine knob, device-array inputs, holder guards, `SIGHET_SETUP_PROFILE`; cluster-only GPU == CPU class), cluster-only GPU parity `test_sighet_carrier_gpu.py`, plus window / mirror / phase-max / budget / infomat / `test_lisaconstants_values.py` tests. GPU classes skip without CUDA; `SIGHET_GPU_TEST_BACKEND` picks the backend on the cluster. CI runs `python -m unittest tests/test*`. Partly stale on dev: `test_gbgpu.py` / `test_thirdbody.py` pass the retired `EqualArmlengthOrbits(use_gpu=...)` kwarg (swallowed by `**kwargs`) and the `force_backend="gpu"` alias, and (per the docstring pass) `(9, num_bin)` params and a list-of-channels `get_ll` data argument. |
 | `examples/` | Two notebooks (copied into `docs/source/` by `conf.py` at build time): `GBGPU_tutorial.ipynb` (classic FastGB path; stale on dev: `GBGPU(force_backend="cpu")` without `orbits`, `information_matrix` without `psd` / `data_length` and with `(9, num_bin)` params, hook named `add_to_argS`) and `fast_likelihood_tutorial.ipynb` (chunked-het `GBWDMComputations`; stale where it calls the sig-het class "on the roadmap"). |
-| `docs/source/` | Sphinx: `index.rst` (includes `README.md` through `readme.md`), `user/likelihood_path.rst` (production WDM / sig-het chain, `force_backend` rules, the shared-memory build option), API pages `user/{main,derivedwaves,computations,backends,jax,utils}.rst`. `README.rst` is regenerated from `README.md` by `conf.py` (pypandoc) at every build. |
+| `docs/source/` | Sphinx: `index.rst` (includes `README.md` through `readme.md`), `user/likelihood_path.rst` (production WDM / sig-het chain, `force_backend` rules, the shared-memory build option), API pages `user/{main,derivedwaves,computations,backends,jax,utils}.rst`. |
 | Cython | **Fully retired.** No `.pyx`/`.pxd` files remain; the old `gbgpu_utils_wrap.pyx` / `sharedmemgbgpu.pyx` CMake rules are commented out in `cutils/CMakeLists.txt`. `pyproject.toml` no longer lists Cython (build requires: `numpy`, `lisaanalysistools`, `scikit_build_core`, `nanobind==2.12.0`). |
 
 ## 3. Core abstractions
@@ -151,18 +151,15 @@ its native symbols via `self.backend.GBTDIonTheFlyWrap` /
   `cutils/__init__.py`) under names `gbgpu_cpu`/`gbgpu_cuda11x`/etc in
   `gpubackendtools`'s `Globals().backends_manager`. `gbgpu.get_backend("cpu")`
   auto-prefixes to `gbgpu_cpu` (and resolves `"cuda"` / `"gpu"` to the first
-  available CUDA flavor); `gbgpu.has_backend` does not resolve those aliases
-  (`ValueError`); `gbgpu.get_first_backend` does not work as written (use
-  `gpubackendtools.get_first_backend([...prefixed names...])`). The global fit
+  available CUDA flavor); `gbgpu.has_backend` takes the same names, and
+  `gbgpu.get_first_backend` a list of them. The global fit
   loads `gbgpu_cuda13x` on the compute ranks and `gbgpu_cpu` for the
   warm-start referee and the monitor.
-- **`force_backend=None` trap**: `GBGPUBase.supported_backends()` (so `GBGPU`,
-  `GBGPUThirdBody`) and `GBSignalHetComputations.supported_backends()` return
+- **`force_backend=None` trap**: `GBSignalHetComputations.supported_backends()` returns
   BARE flavors; gpubackendtools resolves a bare flavor to the first registered
   backend of that flavor, i.e. `gbt_*`, which lacks `sharedmem` /
-  `GBComputationGroupWrap`, so construction fails. Always pass a flavor.
-  `GBSignalHetComputations.supported_backends()` is
-  `["cpu", "cuda11x", "cuda12x", "cuda13x"]`; its full data-loading
+  `GBComputationGroupWrap`, so construction fails. Pass a flavor there.
+  It is `["cpu", "cuda11x", "cuda12x", "cuda13x"]`; its full data-loading
   constructor is CPU-only (`"cpu"`; `"gbgpu_cpu"` passes the guard but fails in
   the LAT frontends), and CUDA goes through `for_band_engine`.
 - **JAX**: kernel functions exist (`gbgpu.jax.wdm.*`,
@@ -232,11 +229,8 @@ its native symbols via `self.backend.GBTDIonTheFlyWrap` /
 - **`GBGPU/CLAUDE.md` and `README.md`** were brought up to date on 2026-10-22
   (the reorg "pending arrival" items have landed; README describes both stacks).
 - **`gbgpu_jax` backend is referenced but not registered** — see §5.
-- **`gbgpu.__all__`** lists `get_logger`, `get_config`, `get_config_setter`,
-  `get_file_manager`, which are not defined, so `from gbgpu import *` raises
-  `AttributeError` (FEW-template leftover).
 - **`GBGPU(...)` requires `orbits`** (`None` raises `ValueError` despite the
-  `Optional` annotation); see §5 for the `force_backend=None` trap.
+  `Optional` annotation).
 - **Sig-het per-device replicas drop the lookup knobs** (LAT
   `stock/erebor/source_runtime._build_gb_comp_replica` rebuilds from `_g`, which
   does not record `lookup_table` / `lookup_n_nodes` / `lookup_k_coarse` /

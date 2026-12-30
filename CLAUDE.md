@@ -62,10 +62,9 @@ drives it. The `GBGPU` object the recipe builds is a container on the WDM path;
 The user-facing write-up is `docs/source/user/likelihood_path.rst`.
 
 **API traps to remember.**
-- Pass `force_backend` explicitly. `None` is broken for `GBGPU`,
-  `GBGPUThirdBody` and the `GBSignalHetComputations` constructor: their
-  `supported_backends` return bare flavors, which resolve to a `gbt_*`
-  backend without the GB wraps.
+- `force_backend=None` is broken for the `GBSignalHetComputations`
+  constructor: its `supported_backends` returns bare flavors, which resolve to
+  a `gbt_*` backend without the GB wraps. Pass a flavor.
 - `GBGPU(...)` requires `orbits` (`None` raises `ValueError`).
 - The `GBSignalHetComputations` constructor is CPU only (`"cpu"`); CUDA goes
   through `for_band_engine`, which inherits the delegate's backend.

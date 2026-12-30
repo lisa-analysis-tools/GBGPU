@@ -579,8 +579,8 @@ def third_body_factors(
     ``C = cos(theta) sin(iota) + sin(theta) cos(iota) sin(lam - Omega2)``,
     ``S = sin(theta) cos(lam - Omega2)`` (``theta = pi / 2 - beta``) gives
     ``A2 = (mc / (M + mc)) sqrt(G (M + mc) / p2) sqrt(C^2 + S^2)`` and
-    ``varpi = (omega2 + arctan(C / -S)) mod 2 pi``, with the semilatus rectum
-    ``p2 = a2 (1 - e2^2)``, ``a2 = (G M P2^2 / (4 pi^2))^(1/3)``. The projection only needs
+    ``varpi = (omega2 + arctan2(C, -S)) mod 2 pi``, with the semilatus rectum
+    ``p2 = a2 (1 - e2^2)``, ``a2 = (G (M + mc) P2^2 / (4 pi^2))^(1/3)``. The projection only needs
     ``lam`` / ``beta`` and the Euler angles in one common frame (the ecliptic below; use the
     orbits frame, ICRS for L1 orbits, to match :class:`GBGPUThirdBody`'s sky angles).
 
@@ -617,15 +617,10 @@ def third_body_factors(
         AssertionError: If the array shapes differ (all inputs must be arrays of one
             shape; Python floats fail on ``.shape``).
 
-    Warning:
-        ``M``, ``mc`` and ``P2`` are converted to SI IN PLACE (``*=``), so the caller's
-        arrays change. As written the function also uses a constant ``G`` that is not
-        defined in this module (``lisatools.utils.constants`` provides ``G_SI``), so it
-        raises ``NameError`` before returning.
     """
 
     # adjust inner binary mass to kg
-    M *= MSUN_SI
+    M = M * MSUN_SI
 
     # adjust perturber mass to kg
     if third_mass_unit == "Mjup":
@@ -636,11 +631,11 @@ def third_body_factors(
     else:
         raise NotImplementedError
 
-    mc *= factor
+    mc = mc * factor
 
     # adjust perturber period to seconds
     if third_period_unit == "yrs":
-        P2 *= YRSID_SI
+        P2 = P2 * YRSID_SI
 
     elif third_period_unit == "sec":
         pass
@@ -666,8 +661,8 @@ def third_body_factors(
     assert P2.shape == theta.shape
     assert P2.shape == phi.shape
 
-    # semimajor axis
-    a2 = (G * M * P2**2 / (4 * np.pi**2)) ** (1 / 3)
+    # semimajor axis of the outer orbit: Kepler's third law with the mass of all three bodies
+    a2 = (G_SI * m2 * P2**2 / (4 * np.pi**2)) ** (1 / 3)
     p2 = a2 * (1 - e2**2)  # semilatus rectum
 
     # get C and S
@@ -678,10 +673,10 @@ def third_body_factors(
 
     # bar quantities
     A_bar = np.sqrt(C**2 + S**2)
-    phi_bar = np.arctan(C / (-S))
+    phi_bar = np.arctan2(C, -S)
     omega_bar = (omega2 + phi_bar) % (2 * np.pi)
     # check factor of 0.77
-    amp2 = (mc / m2) * np.sqrt(G * m2 / p2) * A_bar
+    amp2 = (mc / m2) * np.sqrt(G_SI * m2 / p2) * A_bar
 
     T2 = get_T2(P2, e2, phi2, third_period_unit="sec")
 
