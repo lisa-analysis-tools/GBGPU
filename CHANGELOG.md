@@ -1,0 +1,101 @@
+# Changelog
+
+What changed for users of `gbgpu`, newest first. Add a line under "Unreleased" in the pull request
+that makes the change. Write what a user will notice, not how it was done. The number in brackets is
+the pull request or issue. The names are those of the people outside the core team whose change it
+is, as on GitHub.
+
+## Unreleased: 2.0.0
+
+### In short
+
+Version 1.2 had fast waveforms of galactic binaries in the frequency domain, and their likelihood.
+Version 2.0 adds likelihoods in the wavelet (WDM) domain that are fast enough for a global fit,
+F-statistics, and many data sets and noise curves in one call.
+
+### Before you upgrade
+
+- **Python 3.12 or newer** is required.
+- **`GBGPU` needs orbits:** `GBGPU(orbits=EqualArmlengthOrbits())`, from `lisatools.detector`. It used
+  to make them itself. To save memory, call `orbits.configure(dt=600.0)` first.
+- **`get_ll` has other arguments.** The parameters have one row for each binary, not one column. The
+  data are given as data minus template. The noise is the inverse of the spectral density. The
+  documentation of the method has the shapes.
+- **`information_matrix` has other arguments too:** parameters with one row for each binary, and the
+  inverse noise as an array.
+- **`phase_marginalize` is now `phase_maximize`.** That is what it does: it takes the best phase.
+- **`GBGPU` makes another waveform.** It uses the exact response of lisatools now: moving spacecraft, unequal
+  arms, and an amplitude that grows with the frequency. Before, it took the three arms as equally long. The start
+  and the end of the observation are treated exactly too, and that is most of the difference: the waveforms of
+  version 1.2 miss 0.1 to 4 per cent of the signal in power, the new ones about 0.001 per cent, on the same
+  frequencies. If you compare with stored numbers, expect them to change.
+- **Templates are longer** when you do not give `N`: at least 256 points. Ask `gb.N` for the number.
+- **If you wrote your own waveform class,** the hook `add_to_argS` is now `add_to_phasing`. It gets the phase and the
+  time at the Sun, with the shape `(num_bin, 1, number of times)`. `shift_frequency` is not called any more: the
+  response takes the frequency from the phase.
+- **Upgrade the whole family together.** The compiled modules moved to nanobind. gpubackendtools,
+  lisaanalysistools and BBHx have to come from the same generation of releases.
+
+### Added
+
+- `gbgpu.gbcomps.GBWDMComputations`: likelihood, swaps, templates and F-statistic in the wavelet
+  domain, on the CPU and on GPUs.
+- `gbgpu.gblookupcomputations.GBLookupWDMComputations`: the same from a table of precomputed wavelet
+  coefficients, which is much faster.
+- `gbgpu.gbsignalhetcomputations.GBSignalHetComputations`: heterodyned likelihoods around a reference
+  for each source.
+- `gbgpu.gbcomps.GBFDComputations`: likelihood and templates in the frequency domain with fast kernels.
+- `get_fstat_ll`: the F-statistic in the frequency domain, with the parameters of its maximum.
+- `get_ll`, `generate_global_template` and `information_matrix` take the channels X, Y, Z with their
+  full noise matrix, second-generation TDI, and a window. (`coen-rondeel`)
+- `t0`: a start time for the observation. Orbits of simulated data can be used.
+- `flip_ref_phase=True` for the phase convention of the LISA Data Challenges and of JaxGB. The
+  documentation explains the two. (`coen-rondeel`, #32)
+- The tutorial `examples/fast_likelihood_tutorial.ipynb`.
+- Backends for CUDA 13.
+
+### Changed
+
+- The kernels for the table, the signal heterodyne and the response are faster. (#41, `asasli`)
+- `gbgpu.has_backend` answers for `"cuda"` and `"gpu"`, and `gbgpu.get_first_backend` takes a list.
+- The constants come from `lisaconstants` 2.0.2. Waveforms change in the last digits.
+
+### Removed
+
+- The FastGB kernels in C++ and CUDA, and with them the only use of NVIDIA's cuFFTDx. A build for a GPU downloads
+  nothing any more. All methods of `GBGPU` run without them, on the CPU and on a GPU. `use_c_implementation` has no
+  effect; it goes in 2.3.
+- `gbgpu.utils.config`, which could not be imported, `gbgpu.utils.citations`, and the exception classes
+  for files and configurations. Nothing used them.
+
+### Fixed
+
+- `third_body_factors` stopped at an undefined name. It works again, and leaves your arrays as they
+  are. Two formulas now follow the paper it cites, so its numbers can differ from those of the first
+  versions: Kepler's law has the mass of all three bodies, and the angle `varpi` is in the right
+  quadrant.
+- `inject_signal` counts the start time when it checks that the orbits cover the observation.
+- Results on a GPU come back to the host when they should, and wrong extra arguments raise an error.
+  (from #40, `asasli`)
+- Errors of cuFFT on a GPU raise in Python. They ended the program.
+
+### For users of a development version
+
+- The phase of a third body in `GBGPUThirdBody`, and any phase that your own class adds in
+  `add_to_phasing`, had the wrong sign. Only the development version had this error. The published 1.2.4,
+  where the hook was `add_to_argS`, is right.
+- `GBFDComputations.get_swap_ll_grad_fd` and `GBGPU.get_chi_sqared` are gone. The second never worked.
+- `GBGPU(orbits=...)` works without `force_backend` again.
+- The build option `GBGPU_WITH_SHAREDMEM` has no effect, and `backend.sharedmem` is gone.
+- `information_matrix` compares the steps of a binary on the same frequency bins. Before, a step across the middle
+  between two bins gave a wrong derivative. A step that drowns in rounding is made larger.
+- `get_ll` and `swap_likelihood_difference` count the rows of the data over all GPUs, and `swap_likelihood_difference`
+  runs on the CPU too.
+
+### Known issues
+
+The page "Open TODOs" of the documentation has what is not settled.
+
+## 1.2.4 and earlier
+
+See the [tags](https://github.com/lisa-analysis-tools/GBGPU/tags).

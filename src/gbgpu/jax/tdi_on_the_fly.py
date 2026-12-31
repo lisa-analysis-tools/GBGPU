@@ -168,7 +168,8 @@ def gb_run_wave_tdi(params: jnp.ndarray, t_arr: jnp.ndarray,
     return run_wave_tdi(params, t_arr, source, orbits, tdi_config)
 
 
-# TODO check: keep/remove/document -- broken: imports gbgpu.jax.sources.sobbh, which does not exist
+# Does not work: the source it imports has moved to bbhx.jax.sources.sobbh.
+# See docs/source/general/todos.rst
 def sobbh_run_wave_tdi(params: jnp.ndarray, t_arr: jnp.ndarray,
                        t_ref: float,
                        orbits: OrbitsWrapJAX,

@@ -1250,7 +1250,7 @@ class WDMBandLikelihoodEngine(TwoQuadraturePhaseMaxMixin):
             data_index=data_index, noise_index=noise_index,
         )
 
-    # TODO check: keep/remove/document -- no comp has hessian_wdm (always raises); no LAT caller
+    # Raises today; kept for the gradient move. See docs/source/general/todos.rst
     def hessian(
         self,
         buffer_aca: AnalysisContainerArray,

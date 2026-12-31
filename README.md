@@ -5,7 +5,7 @@
 
 `GBGPU` computes gravitational waveforms and LISA likelihoods of Galactic binaries on CPUs and NVIDIA GPUs. It is the Galactic-binary package of LISA Analysis Tools, built on [LISAanalysistools](https://github.com/lisa-analysis-tools/lisa-analysis-tools) (`lisatools`: orbits, TDI, domains, the chunked-heterodyne base) and `gpubackendtools` (backend machinery). It holds two stacks:
 
-- `gbgpu.gbgpu.GBGPU`: a GPU-accelerated version of the `FastGB` waveform, which has been developed by Neil Cornish, Tyson Littenberg, Travis Robson, and Stas Babak. It computes the waveforms with a fast/slow-type decomposition and is very closely related to the implementation of `FastGB` in the LISA Data Challenges' Python code package. For more details on the original construction of `FastGB` see [arXiv:0704.1808](https://arxiv.org/abs/0704.1808). The waveform itself (`run_wave`) is array code on `numpy` or `cupy`; batched frequency-domain likelihoods, F-statistics, swap likelihoods and global templates run in C++/CUDA kernels. Its response uses an equal-arm approximation. `gbgpu.thirdbody.GBGPUThirdBody` adds a third body on a long outer orbit.
+- `gbgpu.gbgpu.GBGPU`: waveforms in the frequency domain, for thousands of binaries in one call (`run_wave`), and likelihoods, global templates and information matrices with them. The response is the exact one of `lisatools`, with moving spacecraft and unequal arms, on the CPU and on a GPU. Only the slow part of the signal is computed, at a few hundred times, as in `FastGB` by Neil Cornish, Tyson Littenberg, Travis Robson and Stas Babak ([arXiv:0704.1808](https://arxiv.org/abs/0704.1808)). Until version 1.2 this class was a version of `FastGB` for GPUs, with its equal-arm response. `gbgpu.thirdbody.GBGPUThirdBody` adds a third body on a long outer orbit.
 - The WDM / FD computation objects: `gbgpu.gbcomps.GBWDMComputations` and `GBFDComputations` (chunked heterodyne), `gbgpu.gbsignalhetcomputations.GBSignalHetComputations` (signal heterodyne), `gbgpu.gblookupcomputations.GBLookupComputations` (direct-to-WDM lookup) and the band likelihood engines of `gbgpu.gb_likelihood`. They run C++/CUDA kernels on the `lisatools` orbits (unequal arms with `L1Orbits` / `ESAOrbits`) and WDM / FD grids, and they are the GB likelihood of the LISA Analysis Tools global fit.
 
 `gbgpu.jax` holds JAX versions of the kernels (validation and autograd; there is no JAX backend).
@@ -100,12 +100,6 @@ To install this software from source, you will need:
 If you want to enable GPU support in GBGPU, you will also need the NVIDIA CUDA Compiler `nvcc` in your path as well as
 the [CUDA toolkit](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/index.html) (with, in particular, the
 libraries `CUDA Runtime Library`, `cuBLAS` and `cuSPARSE`). The CUDA code is built for compute capabilities 8.0 and 9.0 by default; pass `--config-settings=cmake.define.GBGPU_CUDA_ARCH=70` (for example) for other GPUs.
-
-The legacy shared-memory kernels of `GBGPU` (`SharedMemoryGBGPU.cu`, which need cuFFTDx on GPU and download it at configure time) are controlled by the CMake option `GBGPU_WITH_SHAREDMEM` (default `ON`). With `OFF` the build is faster and needs no network access; `GBGPU.get_ll`, `get_fstat_ll`, `swap_likelihood_difference`, `generate_global_template` and the `use_c_implementation=True` paths then raise `RuntimeError`, while `run_wave` and all WDM / FD computation objects work:
-
-```sh
-pip install -e . --config-settings=cmake.define.GBGPU_WITH_SHAREDMEM=OFF
-```
 
 ### Installation instructions using conda
 
@@ -217,4 +211,4 @@ This project is licensed under the Apache License - see the [LICENSE](https://gi
 ## Citation
 
 Please make sure to cite GBGPU papers and the GBGPU software on [Zenodo](https://zenodo.org/records/17138723).
-There are other papers that require citation based on the classes used: the `citation` property of `GBGPU` and `GBGPUThirdBody` returns the BibTeX entries of the GBGPU Zenodo record, FastGB ([arXiv:0704.1808](https://arxiv.org/abs/0704.1808)) and the third-body waveform ([arXiv:1806.00500](https://arxiv.org/abs/1806.00500)).
+There are other papers that require citation based on the classes used: the `citation` property of `GBGPU` and `GBGPUThirdBody` returns the BibTeX entries of the GBGPU Zenodo record, the slow part on a carrier ([arXiv:0704.1808](https://arxiv.org/abs/0704.1808)) and the third-body waveform ([arXiv:1806.00500](https://arxiv.org/abs/1806.00500)).

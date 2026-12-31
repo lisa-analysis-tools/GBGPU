@@ -40,8 +40,8 @@ LICENCE = "Apache License"
 CLASSIFIER = "License :: OSI Approved :: Apache Software License"
 
 SDIST_TOP = {
-    "CLAUDE.md", "CMakeLists.txt", "LICENSE", "PKG-INFO", "README.md", "RELEASING.md", "cmake",
-    "pyproject.toml", "src", "tools",
+    "CHANGELOG.md", "CLAUDE.md", "CMakeLists.txt", "LICENSE", "PKG-INFO", "README.md", "RELEASING.md",
+    "cmake", "pyproject.toml", "src", "tools",
 }  # fmt: skip
 
 # macOS: Homebrew's LAPACK. Linux: only the Fortran library; LAPACK is linked into the module.

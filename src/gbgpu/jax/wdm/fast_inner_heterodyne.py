@@ -163,7 +163,7 @@ def fast_wdm_inner_heterodyne_jax(
     return chunk_fd, k_f0
 
 
-# TODO check: keep/remove/document -- stub with no callers; always raises NotImplementedError
+# Not written, and nothing calls it: see docs/source/general/todos.rst
 def _phitilde_window(Nf: int, Nt_sub: int) -> jnp.ndarray:
     """Build the WDM analysis window (length Nt_sub) -- precompute on host.
 

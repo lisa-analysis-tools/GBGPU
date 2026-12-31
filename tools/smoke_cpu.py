@@ -1,7 +1,7 @@
 """Check an installed CPU wheel of gbgpu.
 
 Imports the package, loads the CPU backend, makes the waveform of one galactic binary, and
-compares two likelihoods with a direct sum: the older one in the frequency domain, and the
+compares two likelihoods with a direct sum: one in the frequency domain, and the
 heterodyned one in the wavelet domain. Run it with the Python that has the wheel installed:
 
     python tools/smoke_cpu.py
@@ -39,7 +39,7 @@ def make_orbits():
 
 
 def check_frequency_domain(orbits):
-    """The older kernels (GBGPU_WITH_SHAREDMEM), which get_ll needs."""
+    """A waveform, and the likelihood of data that hold it."""
     gb = GBGPU(orbits=orbits, force_backend="cpu")
     gb.d_d = 0.0
     settings = dict(N=256, dt=15.0, T=180 * DAY)

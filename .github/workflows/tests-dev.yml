@@ -30,8 +30,6 @@ jobs:
       GIT_PULL: "0"
       SKIP_FEW: "1"
       SKIP_PHENTAX: "1"
-      # The shared-memory kernels, which some tests need. On the CPU they cost little.
-      GBGPU_WITH_SHAREDMEM: "ON"
       CMAKE_BUILD_PARALLEL_LEVEL: "4"
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"

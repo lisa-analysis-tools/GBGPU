@@ -79,6 +79,10 @@ instance/
 
 # Sphinx documentation
 docs/_build/
+/docs/build/
+/docs/doctrees/
+# docs/source/conf.py copies the tutorials there from examples/
+/docs/source/*.ipynb
 
 # PyBuilder
 .pybuilder/
@@ -219,8 +223,6 @@ __marimo__/
 .streamlit/secrets.toml
 
 # weird gpu/cutils installs
-src/gbgpu/cutils/nvidia-mathdx-25.06.1/
-src/gbgpu/cutils/nvidia-mathdx-25.06.1-cuda12.tar.gz
 
 # not pushing version
 src/gbgpu/_version.py

@@ -187,30 +187,6 @@ void GBComputationGroupWrap::gb_fd_get_ll_grad(
         num_bin, nparams, T, t_start, t_ref, N_sparse, nchannels, tdi_type);
 }
 
-void GBComputationGroupWrap::gb_fd_swap_ll_grad(
-    array_type<double> grad_add_out, array_type<double> grad_remove_out,
-    OrbitsWrap* orbits_wrap, TDIConfigWrap *tdi_config_wrap,
-    FDDomainWrap *fd_wrap,
-    array_type<double> params_add_all, array_type<double> params_remove_all,
-    array_type<int> data_index_all, array_type<int> noise_index_all,
-    array_type<double> param_eps_add, array_type<double> param_eps_remove,
-    int num_bin, int nparams, double T, double t_start, double t_ref,
-    int N_sparse, int nchannels, int tdi_type)
-{
-    gb_fd_swap_ll_grad_wrap(
-        return_pointer_and_check_length(grad_add_out,      "grad_add_out",      nparams, num_bin),
-        return_pointer_and_check_length(grad_remove_out,   "grad_remove_out",   nparams, num_bin),
-        orbits_wrap->orbits, tdi_config_wrap->tdi_config, fd_wrap->fd,
-        return_pointer_and_check_length(params_add_all,    "params_add_all",    nparams, num_bin),
-        return_pointer_and_check_length(params_remove_all, "params_remove_all", nparams, num_bin),
-        return_pointer_and_check_length(data_index_all,    "data_index_all",    num_bin, 1),
-        return_pointer_and_check_length(noise_index_all,   "noise_index_all",   num_bin, 1),
-        return_pointer_and_check_length(param_eps_add,     "param_eps_add",     nparams, 1),
-        return_pointer_and_check_length(param_eps_remove,  "param_eps_remove",  nparams, 1),
-        num_bin, nparams, T, t_start, t_ref, N_sparse, nchannels, tdi_type);
-}
-
-
 // ===========================================================================
 // Chunked-heterodyne wrappers: thin pybind shims that unpack numpy arrays
 // into raw pointers and forward to the C++ host wrappers in
@@ -1457,28 +1433,6 @@ void gbgpu_part(nb::module_ &m) {
              "Sum per-binary templates into global A/E data buffers.")
         .def("swap_ll_diff", &GBGPUComputationWrap::swap_ll_diff,
              "Swap-likelihood per-binary differences.")
-        // SharedMemoryGBGPU.hpp (migrated from sharedmemgbgpu.pyx)
-        .def("SharedMemoryWaveComp_wrap",
-             &GBGPUComputationWrap::SharedMemoryWaveComp_wrap,
-             "Shared-memory GB waveform generation.")
-        .def("SharedMemoryLikeComp_wrap",
-             &GBGPUComputationWrap::SharedMemoryLikeComp_wrap,
-             "Shared-memory GB likelihood evaluation.")
-        .def("SharedMemorySwapLikeComp_wrap",
-             &GBGPUComputationWrap::SharedMemorySwapLikeComp_wrap,
-             "Shared-memory GB swap-likelihood evaluation.")
-        .def("SharedMemoryChiSquaredComp_wrap",
-             &GBGPUComputationWrap::SharedMemoryChiSquaredComp_wrap,
-             "Shared-memory GB chi-squared evaluation.")
-        .def("SharedMemoryGenerateGlobal_wrap",
-             &GBGPUComputationWrap::SharedMemoryGenerateGlobal_wrap,
-             "Shared-memory GB global-template generation.")
-        .def("SharedMemoryFstatLikeComp_wrap",
-             &GBGPUComputationWrap::SharedMemoryFstatLikeComp_wrap,
-             "Shared-memory GB F-statistic likelihood evaluation.")
-        .def("SharedMemoryInfoMatComp_wrap",
-             &GBGPUComputationWrap::SharedMemoryInfoMatComp_wrap,
-             "Shared-memory GB Fisher/information-matrix evaluation (mojito).")
         ;
 
     // ========================================================================
@@ -1555,10 +1509,6 @@ void gbgpu_part(nb::module_ &m) {
          "L = -1/2 <d-h|d-h> evaluated in the sparse-FD heterodyne pipeline. "
          "param_eps[k] is the central-FD step for theta_k (pass <= 0 to "
          "freeze).")
-    .def("gb_fd_swap_ll_grad", &GBComputationGroupWrap::gb_fd_swap_ll_grad,
-         "FD analog of gb_wdm_swap_ll_grad: returns (grad_add, grad_remove), "
-         "the per-binary derivatives of ll_diff = L(after swap) - L(before "
-         "swap) with respect to theta_add and theta_remove respectively.")
     .def("gb_wdm_het_fill_global", &GBComputationGroupWrap::gb_wdm_het_fill_global,
          // GIL released for the wrap body: the rj/in-model band engine fans
          // per-device shards out on host threads, and holding the GIL here
@@ -1708,7 +1658,7 @@ void gbgpu_part(nb::module_ &m) {
          "the same polyphase as get_ll over ALL Nf_active layers, emitting the "
          "complex WDM c0 at the sparse grid (c0_sparse_out) and full Nt "
          "resolution (c0_dense_out). Replaces the Python polyphase so the sig-het "
-         "reference comes from the backend. CPU-only (GPU TODO).")
+         "reference comes from the backend.")
     .def("gb_lookup_get_ll",
          &GBComputationGroupWrap::gb_lookup_get_ll,
          nb::call_guard<nb::gil_scoped_release>(),
@@ -1754,7 +1704,7 @@ void gbgpu_part(nb::module_ &m) {
 
 NB_MODULE(cgbgpu, m) {
     m.doc() = "GBGPU pybind11 backend. Hosts the GB-specific waveform + "
-              "utils wrappers (gbgpu_utils / SharedMemoryGBGPU) plus the "
+              "utils wrappers (gbgpu_utils) plus the "
               "GBTDIonTheFly + GBComputationGroup machinery carved out of "
               "lisa-on-gpu at Phase 3L.7 (2026-06-04).";
     m.attr("TDI_XYZ") = TDI_XYZ;

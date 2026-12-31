@@ -20,8 +20,8 @@ Contents: :class:`GBGPUBackendMethods` (the symbol container),
 :class:`GBGPUCuda13xBackend` (registered as ``gbgpu_cpu`` / ``gbgpu_cuda11x`` /
 ``gbgpu_cuda12x`` / ``gbgpu_cuda13x`` by ``gbgpu/__init__.py``), and the loader helpers.
 Each loader also imports ``gbt_backend_<flavor>.interp`` for ``CubicSplineWrap`` (GBT is
-its single registrant) and instantiates one ``GBGPUComputationWrap`` (the legacy
-gbgpu_utils + shared-memory kernels, exposed as ``backend.sharedmem``). The global fit
+its single registrant) and instantiates one ``GBGPUComputationWrap``, whose ``get_ll`` and
+``fill_global`` (gbgpu_utils) work on templates that exist already. The global fit
 loads ``gbgpu_cuda13x`` on the compute ranks and ``gbgpu_cpu`` for the warm-start referee
 and the monitor.
 """
@@ -33,10 +33,12 @@ import typing
 
 from gpubackendtools.exceptions import *
 from gpubackendtools.gpubackendtools import (
+    BackendUnavailableException,  # the class that the registry catches
     CpuBackend,
     Cuda11xBackend,
     Cuda12xBackend,
     Cuda13xBackend,
+    MissingDependencies,
 )
 from lisatools.cutils import (
     LISAToolsBackend,
@@ -66,17 +68,12 @@ class GBGPUBackendMethods(LISAToolsBackendMethods):
         get_ll (Callable): ``GBGPUComputationWrap.get_ll`` (gbgpu_utils) of the single
             wrap instance.
         fill_global (Callable): ``GBGPUComputationWrap.fill_global`` (gbgpu_utils).
-        sharedmem (object): The ``GBGPUComputationWrap{CPU,GPU}`` instance itself, so
-            existing call sites (``self.backend.sharedmem.SharedMemoryWaveComp_wrap(...)``)
-            keep working; its ``SharedMemory*_wrap`` methods raise ``RuntimeError`` in a
-            build with ``GBGPU_WITH_SHAREDMEM=OFF``.
     """
 
     GBTDIonTheFlyWrap: object
     GBComputationGroupWrap: object
     get_ll: typing.Callable[(...), None]
     fill_global: typing.Callable[(...), None]
-    sharedmem: object
 
 
 class GBGPUBackend(LISAToolsBackend):
@@ -90,7 +87,7 @@ class GBGPUBackend(LISAToolsBackend):
 
     Args:
         gbgpu_backend_methods (GBGPUBackendMethods): The loaded symbols; the LAT fields
-            are copied by ``LISAToolsBackend.__init__``, then the five GB ones.
+            are copied by ``LISAToolsBackend.__init__``, then the four GB ones.
 
     Raises:
         AssertionError: If ``gbgpu_backend_methods`` is not a :class:`GBGPUBackendMethods`.
@@ -100,7 +97,6 @@ class GBGPUBackend(LISAToolsBackend):
     GBComputationGroupWrap: object
     get_ll: typing.Callable[(...), None]
     fill_global: typing.Callable[(...), None]
-    sharedmem: object
 
     def __init__(self, gbgpu_backend_methods):
         # Populate LAT-side fields first so the order matches LAT's
@@ -113,7 +109,6 @@ class GBGPUBackend(LISAToolsBackend):
         self.GBComputationGroupWrap = gbgpu_backend_methods.GBComputationGroupWrap
         self.get_ll = gbgpu_backend_methods.get_ll
         self.fill_global = gbgpu_backend_methods.fill_global
-        self.sharedmem = gbgpu_backend_methods.sharedmem
 
 
 # --- module-loader helper ------------------------------------------------
@@ -183,8 +178,8 @@ def _gb_methods_from_cgbgpu(_cgbgpu, *, gpu: bool):
         gpu (bool): Take the ``*GPU`` class variants (else ``*CPU``).
 
     Returns:
-        dict: ``GBTDIonTheFlyWrap``, ``GBComputationGroupWrap``, ``get_ll``,
-        ``fill_global`` and ``sharedmem`` (the wrap instance).
+        dict: ``GBTDIonTheFlyWrap``, ``GBComputationGroupWrap``, ``get_ll`` and
+        ``fill_global``.
     """
     suffix = "GPU" if gpu else "CPU"
     _gbcomp = getattr(_cgbgpu, f"GBGPUComputationWrap{suffix}")()
@@ -193,7 +188,6 @@ def _gb_methods_from_cgbgpu(_cgbgpu, *, gpu: bool):
         "GBComputationGroupWrap": getattr(_cgbgpu, f"GBComputationGroupWrap{suffix}"),
         "get_ll": _gbcomp.get_ll,
         "fill_global": _gbcomp.fill_global,
-        "sharedmem": _gbcomp,
     }
 
 
@@ -222,8 +216,7 @@ class GBGPUCpuBackend(CpuBackend, GBGPUBackend):
             import gbgpu
 
             backend = gbgpu.get_backend("cpu")
-            backend.name             # "gbgpu_cpu"
-            backend.sharedmem        # GBGPUComputationWrapCPU instance
+            backend.name  # "gbgpu_cpu"
     """
 
     _backend_name = "gbgpu_backend_cpu"
@@ -269,9 +262,8 @@ def _make_cuda_loader(flavor):
         Callable[[], GBGPUBackendMethods]: Loader importing ``gbgpu_backend_<flavor>.cgbgpu``,
         ``gbt_backend_<flavor>.interp`` and ``lisatools_backend_<flavor>.pycppdetector``,
         then ``cupy``, and building the GPU-variant container with ``xp = cupy``. It raises
-        ``BackendUnavailableException`` if a native module is missing; a missing ``cupy``
-        reaches ``raise MissingDependencies(...)``, a name not defined in this module
-        (``NameError``).
+        ``BackendUnavailableException`` if a native module is missing, and
+        ``MissingDependencies`` if ``cupy`` is.
     """
 
     def _loader() -> GBGPUBackendMethods:

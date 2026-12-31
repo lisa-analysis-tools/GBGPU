@@ -3,6 +3,12 @@ GBGPU Utility Functions
 
 .. automodule:: gbgpu.utils
 
+``gbgpu.utils.transform``
+------------------------------
+
+.. automodule:: gbgpu.utils.transform
+    :members:
+
 ``gbgpu.utils.utility``
 ------------------------------
 

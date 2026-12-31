@@ -200,7 +200,7 @@ class GBFDComputations(FastLISAResponseParallelModule):
     targets, a ``DomainBase`` signal or a raw array) are passed to each compute method at
     call time. Used by FD-basis global fits (the GB move's FD prototype), the synthetic GB
     injections (``lisatools.globalfit.stock.erebor.injections``) and the monitor rank's
-    residual page (CPU). The kernels do not need the legacy shared-memory build.
+    residual page (CPU).
 
     Args:
         fd_settings (FDSettings): :class:`lisatools.domains.FDSettings` describing the
@@ -910,9 +910,9 @@ class GBFDComputations(FastLISAResponseParallelModule):
         )
 
     # ------------------------------------------------------------------
-    # Chain-rule gradients of gb_fd_get_ll / gb_fd_swap_ll
+    # Chain-rule gradient of gb_fd_get_ll
     #
-    # Mirrors GBWDMComputations.get_ll_grad_wdm / get_swap_ll_grad_wdm at the
+    # Mirrors GBWDMComputations.get_ll_grad_wdm at the
     # API surface: same _DEFAULT_PARAM_EPS table, same _resolve_eps_and_scales
     # logic (param_eps + param_scales + param_eps_relative), same convention
     # that supplying param_scales returns the gradient in rescaled coordinates
@@ -1033,82 +1033,6 @@ class GBFDComputations(FastLISAResponseParallelModule):
         if scales is not None:
             grad = grad * scales[None, :]
         return grad
-
-    def get_swap_ll_grad_fd(self, params_add, params_remove, fd_holder,
-                            param_eps_add=None, param_eps_remove=None,
-                            param_scales_add=None, param_scales_remove=None,
-                            param_eps_relative=1.0e-6,
-                            data_index=None, noise_index=None,
-                            convert_to_ra_dec: Optional[bool] = None):
-        """Chain-rule gradient of :meth:`get_swap_ll_fd` (``gb_fd_swap_ll_grad``).
-
-        Returns ``(grad_add, grad_remove)``, the per-binary derivatives of
-        ``ll_diff = L(after swap) - L(before swap)`` with respect to
-        ``theta_add`` and ``theta_remove`` respectively.  Rescaling
-        semantics match :meth:`get_ll_grad_fd`.
-
-        Args:
-            params_add, params_remove (xp.ndarray): ``(num_bin, nparams)`` parameters of
-                the added / removed templates (same shape).
-            fd_holder (AnalysisContainerArray or AnalysisContainer): Data holder, as in
-                :meth:`get_ll_fd`.
-            param_eps_add, param_eps_remove (array-like, optional): Steps per side (see
-                :meth:`get_ll_grad_fd`). Default ``None``.
-            param_scales_add, param_scales_remove (array-like, optional): Scales per side.
-                Default ``None``.
-            param_eps_relative (float, optional): Relative step. Default ``1e-6``.
-            data_index, noise_index, convert_to_ra_dec: As in :meth:`get_ll_fd`.
-
-        Returns:
-            tuple[xp.ndarray, xp.ndarray]: ``(grad_add, grad_remove)``, each
-            ``(num_bin, nparams)``.
-
-        Raises:
-            AssertionError: If the two parameter arrays differ in shape.
-        """
-        b = self._fd_binding(fd_holder)
-        pa = self._prep_params(params_add, convert_to_ra_dec)
-        pr = self._prep_params(params_remove, convert_to_ra_dec)
-        assert pa.shape == pr.shape, (
-            f"params_add {pa.shape} != params_remove {pr.shape}"
-        )
-        num_bin, nparams = pa.shape
-
-        if data_index is None:
-            data_index = self.xp.zeros(num_bin, dtype=self.xp.int32)
-        else:
-            data_index = self.xp.asarray(data_index).astype(self.xp.int32)
-        if noise_index is None:
-            noise_index = self.xp.zeros(num_bin, dtype=self.xp.int32)
-        else:
-            noise_index = self.xp.asarray(noise_index).astype(self.xp.int32)
-
-        eps_theta_add, scales_add = self._resolve_eps_and_scales(
-            nparams, param_eps_add, param_scales_add, param_eps_relative,
-        )
-        eps_theta_remove, scales_remove = self._resolve_eps_and_scales(
-            nparams, param_eps_remove, param_scales_remove, param_eps_relative,
-        )
-
-        grad_add_out    = self.xp.zeros(num_bin * nparams, dtype=self.xp.float64)
-        grad_remove_out = self.xp.zeros(num_bin * nparams, dtype=self.xp.float64)
-        self.backend.GBComputationGroupWrap().gb_fd_swap_ll_grad(
-            grad_add_out, grad_remove_out,
-            self.cpp_orbits, self.cpp_tdi_config, b.cpp_fd,
-            pa.flatten().copy(), pr.flatten().copy(),
-            data_index, noise_index,
-            eps_theta_add, eps_theta_remove,
-            num_bin, nparams, self.T, self.t_start, self.t_ref,
-            self.N_sparse, self.nchannels,
-            self.backend.TDITypeDict[self.tdi_type],
-        )
-        grad_add = grad_add_out.reshape(num_bin, nparams)
-        grad_remove = grad_remove_out.reshape(num_bin, nparams)
-        if scales_add is not None:
-            grad_add = grad_add * scales_add[None, :]
-        if scales_remove is not None:
-            grad_remove = grad_remove * scales_remove[None, :]
-        return grad_add, grad_remove
 
     def information_matrix(self, params, fd_holder, inds=None,
                            param_eps=None, param_scales=None,

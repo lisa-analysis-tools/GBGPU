@@ -1,19 +1,17 @@
 GB likelihoods in the global fit
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-GBGPU holds two galactic-binary (GB) stacks:
+GBGPU holds two sets of classes for galactic binaries (GB). Both use the response of
+``lisatools`` on the orbits object, so with the global fit's ``lisatools.detector.L1Orbits`` the
+arms are unequal and vary in time.
 
-* :class:`gbgpu.gbgpu.GBGPU` (:doc:`main`, :doc:`derivedwaves`): the FastGB
-  frequency-domain waveform (:meth:`~gbgpu.gbgpu.GBGPUBase.run_wave`) and the legacy FD
-  likelihood, F-statistic, swap and global-template kernels. Its response is an equal-arm
-  approximation (arm vectors normalized by the constant ``orbits.armlength``, one transfer
-  frequency).
-* The WDM / FD computation objects (:doc:`computations`), built on the ``lisatools``
-  orbits, TDI configuration and domain settings. Their response follows the orbits object,
-  so with the global fit's ``lisatools.detector.L1Orbits`` the arms are unequal and vary in
-  time.
+* :class:`gbgpu.gbgpu.GBGPU` (:doc:`main`, :doc:`derivedwaves`): waveforms in the frequency
+  domain (:meth:`~gbgpu.gbgpu.GBGPUBase.run_wave`), and likelihoods, global templates and
+  information matrices with them. Array code, simple to call and to extend.
+* The WDM / FD computation objects (:doc:`computations`). Kernels that make the template and the
+  inner product in one go, for many likelihoods of the same data.
 
-The GB likelihood of the 9-month and 12-month global fits is the second stack. This page
+The GB likelihood of the 9-month and 12-month global fits is the second one. This page
 describes how the pieces fit together on those runs; the API pages give the full arguments.
 
 The production chain
@@ -85,7 +83,7 @@ builds its ``L1Orbits`` with ``frame="icrs"``, so ``lam`` is the right ascension
 ``convert_to_ra_dec=True`` is the deprecated ecliptic -> ICRS conversion of the sky columns;
 the :class:`~gbgpu.gblookupcomputations.GBLookupComputations` methods refuse it.
 
-The templates of :class:`~gbgpu.gbgpu.GBGPU` carry ``exp(+i phi0)``. The LDC version of FastGB,
+The templates of :class:`~gbgpu.gbgpu.GBGPU` carry ``exp(+i phi0)``. The LISA Data Challenges,
 JaxGB and the chunked-heterodyne kernels carry ``exp(-i phi0)``. So with the same parameters the
 phase of the two differs, and for a face-on binary (``iota = 0``) the combination that matters is
 ``phi0 + 2 psi`` in :class:`~gbgpu.gbgpu.GBGPU` and ``phi0 - 2 psi`` in the others. To compare
@@ -104,12 +102,9 @@ explicitly. A flavor (``"cpu"``, ``"cuda11x"``, ``"cuda12x"``, ``"cuda13x"``, or
 ``_BACKEND_PREFIX = "gbgpu"``). The global fit passes its flavor
 (``cuda13x`` on the compute ranks); the warm-start referee and the monitor pass ``"cpu"``.
 
-* ``force_backend=None`` does not work for :class:`~gbgpu.gbgpu.GBGPU`,
-  :class:`~gbgpu.thirdbody.GBGPUThirdBody` and the
-  :class:`~gbgpu.gbsignalhetcomputations.GBSignalHetComputations` constructor: their
-  ``supported_backends`` return bare flavors, which resolve to the first registered backend
-  of that flavor (a ``gbt_*`` backend of gpubackendtools), and construction then fails
-  because that backend has no GB wraps (``sharedmem`` / ``GBComputationGroupWrap``).
+* ``force_backend=None`` takes the first backend that loads: a GPU if there is one, else the
+  CPU. It does not work for the
+  :class:`~gbgpu.gbsignalhetcomputations.GBSignalHetComputations` constructor.
 * The :class:`~gbgpu.gbsignalhetcomputations.GBSignalHetComputations` constructor is the
   CPU-only offline / validation path and works only with ``"cpu"`` (``"gbgpu_cpu"`` passes
   its guard, then fails in the ``lisatools`` frontends). The production
@@ -126,27 +121,3 @@ explicitly. A flavor (``"cpu"``, ``"cuda11x"``, ``"cuda12x"``, ``"cuda13x"``, or
     from gbgpu.gbgpu import GBGPU
 
     gb = GBGPU(orbits=EqualArmlengthOrbits(force_backend="cpu"), force_backend="cpu")
-
-Legacy shared-memory kernels
-----------------------------
-
-The legacy FD kernels behind :class:`~gbgpu.gbgpu.GBGPU` (``SharedMemoryGBGPU.cu``) are
-compiled only with the CMake option ``GBGPU_WITH_SHAREDMEM=ON``. ``ON`` is the CMake default;
-``LISAanalysistools/install.sh`` builds the development stack with ``OFF``, which also drops
-the configure-time cuFFTDx / mathdx download:
-
-.. code-block:: bash
-
-    pip install -e . --config-settings=cmake.define.GBGPU_WITH_SHAREDMEM=OFF
-
-With it off, :meth:`~gbgpu.gbgpu.GBGPUBase.get_ll`, :meth:`~gbgpu.gbgpu.GBGPUBase.get_fstat_ll`,
-:meth:`~gbgpu.gbgpu.GBGPUBase.swap_likelihood_difference`,
-:meth:`~gbgpu.gbgpu.GBGPUBase.generate_global_template` and the
-``use_c_implementation=True`` paths of :meth:`~gbgpu.gbgpu.GBGPUBase.run_wave` /
-:meth:`~gbgpu.gbgpu.GBGPUBase.information_matrix` raise ``RuntimeError``. The Python paths
-of :meth:`~gbgpu.gbgpu.GBGPUBase.run_wave`, :meth:`~gbgpu.gbgpu.GBGPUBase.inject_signal` and
-:meth:`~gbgpu.gbgpu.GBGPUBase.information_matrix`,
-:meth:`~gbgpu.gbgpu.GBGPUBase.fill_global_template` and all WDM / FD computation objects
-work. The WDM global fits do not call the legacy kernels; FD-basis code in LAT does (the FD
-branch of ``recipe``, ``gathergalaxy``, the FD-only ``gbspecialstretch.para_log_like``,
-``lisatools.sources.gb.waveform.GBXYZTDIWaveform``).

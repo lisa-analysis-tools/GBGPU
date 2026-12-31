@@ -60,7 +60,7 @@ def _copy_into(buf, value):
     buf[...] = arr
 
 
-# TODO check: keep/remove/document -- module imported by nothing; no gbgpu_jax backend exposes it
+# For the JAX backend, which is not registered yet: see docs/source/general/todos.rst
 class _BaseTDIonTheFlyWrapJAX:
     """Shared implementation for the GB/SOBBH JAX wrappers.
 
@@ -164,7 +164,7 @@ class _BaseTDIonTheFlyWrapJAX:
         )
 
 
-# TODO check: keep/remove/document -- module imported by nothing; no gbgpu_jax backend exposes it
+# For the JAX backend, which is not registered yet: see docs/source/general/todos.rst
 class GBTDIonTheFlyWrapJAX(_BaseTDIonTheFlyWrapJAX):
     """JAX analog of ``GBTDIonTheFlyWrapCPU/GPU``."""
 
@@ -176,7 +176,8 @@ class GBTDIonTheFlyWrapJAX(_BaseTDIonTheFlyWrapJAX):
     _n_params = 9
 
 
-# TODO check: keep/remove/document -- broken: imports gbgpu.jax.sources.sobbh, which does not exist
+# Does not work: the source it imports has moved to bbhx.jax.sources.sobbh.
+# See docs/source/general/todos.rst
 class SOBBHTDIonTheFlyWrapJAX(_BaseTDIonTheFlyWrapJAX):
     """JAX analog of ``SOBBHTDIonTheFlyWrapCPU/GPU``."""
 

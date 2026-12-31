@@ -357,7 +357,7 @@ jobs:
           if-no-files-found: error
 
   cuda:
-    name: ${{ matrix.older_kernels == 'ON' && 'Compile the older kernels, ' || '' }}CUDA ${{ matrix.cuda.major }} wheels, Linux x86_64, ${{ matrix.python }}
+    name: CUDA ${{ matrix.cuda.major }} wheels, Linux x86_64, ${{ matrix.python }}
     needs: [version, helpers-cpu]
     runs-on: ubuntu-latest
     strategy:
@@ -370,12 +370,6 @@ jobs:
         cuda:
           - { major: 12, minor: 4, gpus: '70;75;80;86;90' }
           - { major: 13, minor: 0, gpus: '75;80;86;90' }
-        # The older frequency-domain kernels (GBGPU_WITH_SHAREDMEM) are compiled with NVIDIA's
-        # cuFFTDx. The plug-ins have never held them, and do not until its licence terms are
-        # settled. One more job compiles them, and keeps nothing.
-        older_kernels: ['OFF']
-        include:
-          - { python: cp312, cuda: { major: 12, minor: 4, gpus: '80' }, older_kernels: 'ON' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -409,11 +403,9 @@ jobs:
           CIBW_CONFIG_SETTINGS: >
             cmake.define.GBGPU_WITH_GPU=ONLY
             cmake.define.GBGPU_MARCH=portable
-            cmake.define.GBGPU_WITH_SHAREDMEM=${{ matrix.older_kernels }}
             cmake.define.GBGPU_CUDA_ARCH="${{ matrix.cuda.gpus }}"
           # gcc 13 is the newest that CUDA 12.4 accepts. NVIDIA's rhel7 repository has no
-          # CUDA 13; rhel8 has both. These packages are what the build uses;
-          # cuFFT and cuRAND are for the older kernels (GBGPU_WITH_SHAREDMEM).
+          # CUDA 13; rhel8 has both. These packages are what the build uses.
           CIBW_BEFORE_ALL: >
             dnf install -y gcc-toolset-13-gcc-c++ &&
             dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo &&
@@ -422,8 +414,6 @@ jobs:
             cuda-cudart-devel-${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
             libcublas-devel-${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
             libcusparse-devel-${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
-            libcufft-devel-${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
-            libcurand-devel-${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
           # At most four compilers at a time, for the memory of the runner
           CIBW_ENVIRONMENT: >
             PATH="/usr/local/cuda-${{ matrix.cuda.major }}.${{ matrix.cuda.minor }}/bin:$PATH"
@@ -447,7 +437,6 @@ jobs:
       - name: Check the files of the wheels
         run: python3 tools/check_wheels.py wheelhouse
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.older_kernels == 'OFF'
         with:
           name: dist-cuda${{ matrix.cuda.major }}x-${{ matrix.python }}
           path: wheelhouse/*.whl
