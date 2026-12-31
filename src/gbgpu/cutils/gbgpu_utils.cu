@@ -5,7 +5,6 @@
 
 #include "gbgpu_utils.hh"
 #include "global.h"
-#include "LISA.h"
 // cuda_complex.hpp pulled in transitively via global.h -> gbt_global.h
 // (GPUBackendTools owns the canonical copy).
 
@@ -13,8 +12,8 @@
 
 // Add functionality for proper summation in the kernel.
 // `static inline` gives this internal linkage so it doesn't clash with
-// the identical definition in SharedMemoryGBGPU.cu when both compile
-// into the same cgbgpu .so under CUDA_SEPARABLE_COMPILATION (nvlink
+// an identical definition in another file of the same cgbgpu .so
+// under CUDA_SEPARABLE_COMPILATION (nvlink
 // otherwise errors with "Multiple definition of '_Z15atomicAddDoublePdd'").
 // Same pattern already used for `atomicAddComplex` below.
 #ifdef __CUDACC__
@@ -41,8 +40,7 @@ static inline double atomicAddDouble(double *address, double val)
 
 // Add functionality for proper summation in the kernel
 // `static inline` gives this internal linkage so it doesn't clash with
-// the identical definition in SharedMemoryGBGPU.cu when both compile
-// into the same cgbgpu .so (Phase GBGPU.pybind.bulk).
+// an identical definition in another file of the same cgbgpu .so.
 CUDA_DEVICE
 static inline void atomicAddComplex(cmplx *a, cmplx b)
 {
