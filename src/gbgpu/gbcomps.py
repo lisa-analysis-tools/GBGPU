@@ -195,6 +195,12 @@ class GBFDComputations(FastLISAResponseParallelModule):
     so calling :func:`lisatools.diagnostic.inner_product` on the same data /
     invC / template gives an identical answer up to floating-point round-off.
 
+    Each template is the FFT of ``N_sparse`` samples of the slow signal, on ``N_sparse`` bins around
+    ``f0``. Without a taper the data start and stop abruptly, and all kernels add the effect of that in
+    closed form. On its bins a template then agrees with the response in the time domain to better than
+    1e-5 of the power, for data of three months or more. The bins further away are missing; their share
+    of the power falls as ``1 / N_sparse``.
+
     The comp is CONFIG-ONLY at construction: data / inverse-covariance holders (an
     ``AnalysisContainerArray``, a single ``AnalysisContainer``, or, for :meth:`fill_global`
     targets, a ``DomainBase`` signal or a raw array) are passed to each compute method at
@@ -226,9 +232,11 @@ class GBFDComputations(FastLISAResponseParallelModule):
             Default ``3``.
         tukey_alpha (float, optional): Tukey alpha of the taper on the slow signal before
             the sparse FFT (mirrors ``rfft(tukey * td)``); must match the window of the data
-            rows. Default ``0.0`` (rectangular, lisatools' unwindowed FD reference).
+            rows. Default ``0.0`` (rectangular, lisatools' unwindowed FD reference; the abrupt ends
+            are added in closed form).
         edge_frac (float, optional): Fraction of the sparse grid zeroed at each end, so the
-            template sees the same time span as a WDM grid with edge cuts. Default ``0.0``.
+            template sees the same time span as a WDM grid with edge cuts. The closed form for the
+            ends is not used then. Default ``0.0``.
         t_start (float, optional): Heterodyne start time; must equal ``t_ref``. Default
             ``None`` means ``t_ref``.
 
