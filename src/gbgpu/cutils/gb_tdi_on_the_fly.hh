@@ -254,7 +254,7 @@ void gbfd_build_one_source(GBTDIonTheFly *tof, void *shared_mem,
                            cmplx **tdi_chan_out,
                            int *kf0_out, double *f0g_out, double *dts_out,
                            double tukey_alpha, double edge_frac = 0.0,
-                           int n_cp_sig = 0);
+                           int n_cp_sig = 0, bool closed_ends = false);
 
 CUDA_DEVICE
 void gbfd_run_one_source(GBTDIonTheFly *tof, void *shared_mem,

@@ -706,6 +706,51 @@ void gbfd_radix2_fft_inplace(cmplx *a, int N, int log2N)
     }
 }
 
+// The abrupt start and end of the observation, for the FFT of few samples.
+//
+// The FFT takes the samples as one turn of a periodic signal. The jump between the two ends then has
+// the spectrum of N samples, where the data have that of many. The transforms of a ramp with the same
+// jump, and of a parabola with the same jump in its slope, are known in closed form for any number of
+// samples. The difference between infinitely many and N samples is added to the FFT. With
+// x = pi m / N, in units of the step between the samples:
+//   ramp:      1/2 + i/2 (1/x - cot x)
+//   parabola:  (1/x^2 - 1/sin^2 x) / 4, for a slope per step
+// gbgpu/utils/transform.py does the same for `GBGPU`, with the true number of samples of the data.
+// That is a difference of 1/2 jump * dt in every bin, or less than 1e-8 of the power.
+
+// Jump of value and slope (per step) between the ends of the samples s[0..N-1], and s_end at N steps.
+CUDA_DEVICE
+static inline void gbfd_end_jumps(const cmplx *s, cmplx s_end, int N, cmplx *jump, cmplx *slope)
+{
+    *jump = cmplx(0.0, 0.0);
+    *slope = cmplx(0.0, 0.0);
+    if (!isfinite(s_end.real()) || !isfinite(s_end.imag())) return;
+    *jump = s_end - s[0];
+    // one-sided differences of fourth order
+    const double w[5] = {25.0 / 12.0, -4.0, 3.0, -4.0 / 3.0, 0.25};
+    *slope = w[0] * (s_end + s[0]);
+    for (int j = 1; j < 5; ++j)
+        *slope = *slope + w[j] * (s[N - j] + s[j]);
+}
+
+// Add the closed forms to the FFT `a` of N samples (FFT order).
+CUDA_DEVICE
+static inline void gbfd_close_ends(cmplx *a, int N, cmplx jump, cmplx slope)
+{
+    for (int m = THREAD_START_X; m < N; m += BLOCK_INCR_X)
+    {
+        double ramp = 0.0, parabola = -1.0 / 12.0;   // m = 0
+        if (m != 0)
+        {
+            const double x = M_PI * (double) (m < N / 2 ? m : m - N) / (double) N;
+            const double s = sin(x);
+            ramp = 0.5 * (1.0 / x - cos(x) / s);
+            parabola = 0.25 * (1.0 / (x * x) - 1.0 / (s * s));
+        }
+        a[m] = a[m] + jump * cmplx(0.5, ramp) + parabola * slope;
+    }
+}
+
 // Build the heterodyne FD for one source into the shared-memory buffer.
 //
 // Side effects after return:
@@ -729,6 +774,9 @@ void gbfd_radix2_fft_inplace(cmplx *a, int N, int log2N)
 // each channel's (signed) amplitude and phase; < -1 control-point splines
 // of the Re and Im parts of each channel's envelope demodulated by the
 // common reference phase, with |n_cp_sig| nodes (see the spline branch).
+// closed_ends: the abrupt start and end of the data in closed form (see
+// gbfd_close_ends). Direct path without taper and edge cut only. It takes one
+// sample more, so `shared_mem` must have get_gb_fd_buffer_size(N + 1, ...).
 CUDA_DEVICE
 void gbfd_build_one_source(GBTDIonTheFly *tof, void *shared_mem,
                            double *params_in, double t_start, double Tobs,
@@ -736,12 +784,17 @@ void gbfd_build_one_source(GBTDIonTheFly *tof, void *shared_mem,
                            int log2N,
                            cmplx **tdi_chan_out,
                            int *kf0_out, double *f0g_out, double *dts_out,
-                           double tukey_alpha, double edge_frac, int n_cp_sig)
+                           double tukey_alpha, double edge_frac, int n_cp_sig,
+                           bool closed_ends)
 {
     const bool cp_carrier = (n_cp_sig <= -GB_SIGHET_CARRIER);
     const bool cp_reim = cp_carrier || (n_cp_sig < -1);
     if (cp_carrier) n_cp_sig = -n_cp_sig - GB_SIGHET_CARRIER;
     else if (cp_reim) n_cp_sig = -n_cp_sig;
+    const int n_edge = (int) llround(edge_frac * (double) N);
+    closed_ends = closed_ends && N >= 8 && n_cp_sig <= 1 && tukey_alpha <= 0.0 && n_edge == 0;
+    const int M = closed_ends ? N + 1 : N;      // with the end of the data
+
     // ---- carve up shared memory ------------------------------------------
     char *cur = (char*) shared_mem;
 
@@ -749,10 +802,11 @@ void gbfd_build_one_source(GBTDIonTheFly *tof, void *shared_mem,
     cur += N_PARAMS_MAX * sizeof(double);
 
     double *t_arr_local = (double*) cur;
-    cur += (size_t) N * sizeof(double);
+    cur += (size_t) M * sizeof(double);
 
-    cmplx *tdi_chan = (cmplx*) cur;             // also slow + FFT buffer
-    cur += (size_t) nchannels * N * sizeof(cmplx);
+    // Also slow + FFT buffer: N values for each channel, then the end of each.
+    cmplx *tdi_chan = (cmplx*) cur;
+    cur += (size_t) nchannels * M * sizeof(cmplx);
 
     // ---- broadcast params into shared ------------------------------------
     for (int i = THREAD_START_X; i < n_params; i += BLOCK_INCR_X)
@@ -776,7 +830,6 @@ void gbfd_build_one_source(GBTDIonTheFly *tof, void *shared_mem,
     // (edge_frac = EC/Nt); when EC > taper the cut subsumes the taper.
     const double n_taper_fd = 0.5 * tukey_alpha * (double) (N - 1);
     const double dlast_fd   = (double) (N - 1);
-    const int    n_edge     = (int) llround(edge_frac * (double) N);
 
     if (n_cp_sig > 1)
     {
@@ -941,19 +994,19 @@ void gbfd_build_one_source(GBTDIonTheFly *tof, void *shared_mem,
     {
         // ======================= DIRECT PATH =============================
         double *tdi_amp = (double*) cur;
-        cur += (size_t) nchannels * N * sizeof(double);
+        cur += (size_t) nchannels * M * sizeof(double);
 
         double *tdi_phase = (double*) cur;
-        cur += (size_t) nchannels * N * sizeof(double);
+        cur += (size_t) nchannels * M * sizeof(double);
 
         double *phi_ref = (double*) cur;
-        cur += (size_t) N * sizeof(double);
+        cur += (size_t) M * sizeof(double);
 
         void *get_tdi_scratch = (void*) cur;
-        int   get_tdi_scratch_len = tof->get_tdi_buffer_size(N);
+        int   get_tdi_scratch_len = tof->get_tdi_buffer_size(M);
 
         // ---- build sparse absolute-time array in shared ------------------
-        for (int n = THREAD_START_X; n < N; n += BLOCK_INCR_X)
+        for (int n = THREAD_START_X; n < M; n += BLOCK_INCR_X)
             t_arr_local[n] = t_start + (double) n * dts;
         CUDA_SYNC_THREADS;
 
@@ -961,16 +1014,16 @@ void gbfd_build_one_source(GBTDIonTheFly *tof, void *shared_mem,
         //      tdi_phase / phi_ref from the sparse t_arr_local
         tof->get_tdi(get_tdi_scratch, get_tdi_scratch_len,
                      tdi_chan, tdi_amp, tdi_phase, phi_ref,
-                     params_here, t_arr_local, N, bin_i, nchannels);
+                     params_here, t_arr_local, M, bin_i, nchannels);
 
         // ---- build slow positive-freq complex signal in-place ------------
-        for (int n = THREAD_START_X; n < N; n += BLOCK_INCR_X)
+        for (int n = THREAD_START_X; n < M; n += BLOCK_INCR_X)
         {
             const double tau     = (double) n * dts;
             const double carrier = 2.0 * M_PI * f0g * tau;
             const double phref   = phi_ref[n];
             double w = 1.0;
-            if (n < n_edge || n >= N - n_edge) {
+            if (n_edge > 0 && (n < n_edge || n >= N - n_edge)) {
                 w = 0.0;
             } else if (tukey_alpha > 0.0 && n_taper_fd > 0.0) {
                 const double di = (double) n;
@@ -984,7 +1037,7 @@ void gbfd_build_one_source(GBTDIonTheFly *tof, void *shared_mem,
             }
             for (int c = 0; c < nchannels; ++c)
             {
-                const double th = tdi_phase[c * N + n] + phref - carrier;
+                const double th = tdi_phase[c * M + n] + phref - carrier;
                 // NOT gcmplx::polar. new_extract_amplitude_and_phase
                 // returns a SIGNED amplitude: flip = (-1)^count makes
                 // tdi_amp NEGATIVE across whole spans between detected
@@ -999,8 +1052,8 @@ void gbfd_build_one_source(GBTDIonTheFly *tof, void *shared_mem,
                 // passes the signed amplitude straight through, the
                 // same amp * exp(i*phase) convention as the chunked-het
                 // kernels (lat_chunked_het_kernels.hh).
-                const double aw = tdi_amp[c * N + n] * w;
-                tdi_chan[c * N + n] =
+                const double aw = tdi_amp[c * M + n] * w;
+                tdi_chan[n < N ? c * N + n : nchannels * N + c] =
                     cmplx(aw * cos(th), aw * sin(th));  // +i sign
             }
         }
@@ -1030,8 +1083,20 @@ void gbfd_build_one_source(GBTDIonTheFly *tof, void *shared_mem,
     // ---- in-place radix-2 FFT, per channel ------------------------------
     for (int c = 0; c < nchannels; ++c)
     {
-        gbfd_radix2_fft_inplace(tdi_chan + (size_t) c * N, N, log2N);
+        cmplx *chan = tdi_chan + (size_t) c * N;
+        cmplx jump, slope;
+        if (closed_ends)
+        {
+            gbfd_end_jumps(chan, tdi_chan[nchannels * N + c], N, &jump, &slope);
+            CUDA_SYNC_THREADS;
+        }
+        gbfd_radix2_fft_inplace(chan, N, log2N);
         CUDA_SYNC_THREADS;
+        if (closed_ends)
+        {
+            gbfd_close_ends(chan, N, jump, slope);
+            CUDA_SYNC_THREADS;
+        }
     }
 
     // ---- absorb the 1/2 * dt_sparse scale here so callers can use the
@@ -1217,6 +1282,7 @@ void gb_run_fd_wave_tdi_wrap(GBTDIonTheFly *tdi_on_fly,
 // All three share gbfd_build_one_source(...) to materialise the
 // (nchannels, N_sparse) heterodyne FD piece in shared memory; only the
 // accumulator / scatter step differs.
+// They build it with `closed_ends`: start and end of the data are abrupt.
 //
 // Inner product convention (matches lisatools.diagnostic.inner_product):
 //   (a|b) = 4 Re sum_{c1,c2} sum_k conj(a_c1[k]) b_c2[k] invC[c1,c2][k] * df
@@ -1328,7 +1394,7 @@ void gb_fd_get_ll_kernel(double *d_h_out, double *h_h_out,
         double dts      = 0.0;
         gbfd_build_one_source(&tof, (void*) shared_mem, params, t_start, Tobs,
                               N, nchannels, n_params, bin_i, log2N,
-                              &tdi_chan, &kf0, &f0g, &dts, tukey_alpha, edge_frac);
+                              &tdi_chan, &kf0, &f0g, &dts, tukey_alpha, edge_frac, 0, true);
 
         double dh_local = 0.0, hh_local = 0.0, dh_im_local = 0.0;
         gbfd_accumulate_ll(&dh_local, &hh_local, tdi_chan, N, nchannels,
@@ -1399,7 +1465,7 @@ void GBComputationGroup::gb_fd_get_ll_wrap(double *d_h_out, double *h_h_out,
     cudaMalloc(&d_fd, sizeof(FDDomain));
     gpuErrchk(cudaMemcpy(d_fd, fd, sizeof(FDDomain), cudaMemcpyHostToDevice));
 
-    int shared_bytes = gb_host->get_gb_fd_buffer_size(N_sparse, nchannels);
+    int shared_bytes = gb_host->get_gb_fd_buffer_size(N_sparse + 1, nchannels);
     if (shared_bytes > 48 * 1024) {
         cudaFuncSetAttribute(gb_fd_get_ll_kernel,
             cudaFuncAttributeMaxDynamicSharedMemorySize, shared_bytes);
@@ -1418,7 +1484,7 @@ void GBComputationGroup::gb_fd_get_ll_wrap(double *d_h_out, double *h_h_out,
     delete gb_host;
 #else
     GBTDIonTheFly tof(orbits, tdi_config, T, t_ref);
-    int shared_bytes = tof.get_gb_fd_buffer_size(N_sparse, nchannels);
+    int shared_bytes = tof.get_gb_fd_buffer_size(N_sparse + 1, nchannels);
     char *shared_mem = new char[shared_bytes];
     for (int bin_i = 0; bin_i < num_bin; ++bin_i)
     {
@@ -1429,7 +1495,7 @@ void GBComputationGroup::gb_fd_get_ll_wrap(double *d_h_out, double *h_h_out,
         gbfd_build_one_source(&tof, (void*) shared_mem,
                               params_all, t_start, T,
                               N_sparse, nchannels, nparams, bin_i, log2N,
-                              &tdi_chan, &kf0, &f0g, &dts, tukey_alpha, edge_frac);
+                              &tdi_chan, &kf0, &f0g, &dts, tukey_alpha, edge_frac, 0, true);
 
         double dh = 0.0, hh = 0.0, dh_im = 0.0;
         gbfd_accumulate_ll(&dh, &hh, tdi_chan, N_sparse, nchannels, fd, kf0,
@@ -1469,7 +1535,7 @@ void gb_fd_fill_global_kernel(cmplx *template_fill,
         double dts      = 0.0;
         gbfd_build_one_source(&tof, (void*) shared_mem, params, t_start, Tobs,
                               N, nchannels, n_params, bin_i, log2N,
-                              &tdi_chan, &kf0, &f0g, &dts, tukey_alpha, edge_frac);
+                              &tdi_chan, &kf0, &f0g, &dts, tukey_alpha, edge_frac, 0, true);
 
         int data_index = data_index_all[bin_i];
         double factor  = factors_all[bin_i];
@@ -1532,7 +1598,7 @@ void GBComputationGroup::gb_fd_fill_global_wrap(cmplx *template_fill,
     cudaMalloc(&d_fd, sizeof(FDDomain));
     gpuErrchk(cudaMemcpy(d_fd, fd, sizeof(FDDomain), cudaMemcpyHostToDevice));
 
-    int shared_bytes = gb_host->get_gb_fd_buffer_size(N_sparse, nchannels);
+    int shared_bytes = gb_host->get_gb_fd_buffer_size(N_sparse + 1, nchannels);
     if (shared_bytes > 48 * 1024) {
         cudaFuncSetAttribute(gb_fd_fill_global_kernel,
             cudaFuncAttributeMaxDynamicSharedMemorySize, shared_bytes);
@@ -1551,7 +1617,7 @@ void GBComputationGroup::gb_fd_fill_global_wrap(cmplx *template_fill,
     delete gb_host;
 #else
     GBTDIonTheFly tof(orbits, tdi_config, T, t_ref);
-    int shared_bytes = tof.get_gb_fd_buffer_size(N_sparse, nchannels);
+    int shared_bytes = tof.get_gb_fd_buffer_size(N_sparse + 1, nchannels);
     char *shared_mem = new char[shared_bytes];
     for (int bin_i = 0; bin_i < num_bin; ++bin_i)
     {
@@ -1562,7 +1628,7 @@ void GBComputationGroup::gb_fd_fill_global_wrap(cmplx *template_fill,
         gbfd_build_one_source(&tof, (void*) shared_mem,
                               params_all, t_start, T,
                               N_sparse, nchannels, nparams, bin_i, log2N,
-                              &tdi_chan, &kf0, &f0g, &dts, tukey_alpha, edge_frac);
+                              &tdi_chan, &kf0, &f0g, &dts, tukey_alpha, edge_frac, 0, true);
 
         int data_index = data_index_all[bin_i];
         double factor  = factors_all[bin_i];
@@ -1641,7 +1707,7 @@ void GBComputationGroup::gb_fd_swap_ll_wrap(
         "[gb_fd_swap_ll_wrap] is not implemented on a GPU. Construct the Python class with "
         "force_backend=\"cpu\".");
 #else
-    int shared_bytes = tof.get_gb_fd_buffer_size(N_sparse, nchannels);
+    int shared_bytes = tof.get_gb_fd_buffer_size(N_sparse + 1, nchannels);
     char *shared_mem_a = new char[shared_bytes];
     char *shared_mem_b = new char[shared_bytes];
     // Per-source loop.
@@ -1653,7 +1719,7 @@ void GBComputationGroup::gb_fd_swap_ll_wrap(
         double dts_a = 0.0;
         gbfd_build_one_source(&tof, (void*) shared_mem_a, params_add_all,
                               t_start, T, N_sparse, nchannels, nparams,
-                              bin_i, log2N, &h_add, &kf0_a, &f0g_a, &dts_a, tukey_alpha, edge_frac);
+                              bin_i, log2N, &h_add, &kf0_a, &f0g_a, &dts_a, tukey_alpha, edge_frac, 0, true);
         // (d|h_add), (h_add|h_add) (+ the fused phase-max quadrature of
         // (d|h_add))
         double dh_a = 0.0, hh_aa = 0.0, dh_a_im = 0.0;
@@ -1668,7 +1734,7 @@ void GBComputationGroup::gb_fd_swap_ll_wrap(
         double dts_r = 0.0;
         gbfd_build_one_source(&tof, (void*) shared_mem_b, params_remove_all,
                               t_start, T, N_sparse, nchannels, nparams,
-                              bin_i, log2N, &h_rem, &kf0_r, &f0g_r, &dts_r, tukey_alpha, edge_frac);
+                              bin_i, log2N, &h_rem, &kf0_r, &f0g_r, &dts_r, tukey_alpha, edge_frac, 0, true);
         double dh_r = 0.0, hh_rr = 0.0;
         gbfd_accumulate_ll(&dh_r, &hh_rr, h_rem, N_sparse, nchannels, fd,
                            kf0_r, data_index_all[bin_i],
@@ -1881,7 +1947,7 @@ void GBComputationGroup::gb_fd_get_ll_grad_wrap(double *grad_out,
         "force_backend=\"cpu\".");
 #else
     GBTDIonTheFly tof(orbits, tdi_config, T, t_ref);
-    int shared_bytes = tof.get_gb_fd_buffer_size(N_sparse, nchannels);
+    int shared_bytes = tof.get_gb_fd_buffer_size(N_sparse + 1, nchannels);
     char  *scratch       = new char[shared_bytes];
     cmplx *central_stash = new cmplx[(size_t) nchannels * N_sparse];
 
@@ -1899,7 +1965,7 @@ void GBComputationGroup::gb_fd_get_ll_grad_wrap(double *grad_out,
         gbfd_build_one_source(&tof, (void*) scratch, params_priv,
                               t_start, T, N_sparse, nchannels, nparams,
                               /*bin_i=*/0, log2N,
-                              &h_C_shared, &kf0_C, &f0g_C, &dts_C, 0.0, 0.0);
+                              &h_C_shared, &kf0_C, &f0g_C, &dts_C, 0.0, 0.0, 0, true);
         // The scratch's tdi_chan slab will be overwritten by perturbed builds
         // below, so stash the central signal in our own buffer.
         for (size_t idx = 0;
@@ -1928,7 +1994,7 @@ void GBComputationGroup::gb_fd_get_ll_grad_wrap(double *grad_out,
             gbfd_build_one_source(&tof, (void*) scratch, params_priv,
                                   t_start, T, N_sparse, nchannels, nparams,
                                   0, log2N,
-                                  &h_P_shared, &kf0_P, &f0g_P, &dts_P, 0.0, 0.0);
+                                  &h_P_shared, &kf0_P, &f0g_P, &dts_P, 0.0, 0.0, 0, true);
             double acc_p = gbfd_grad_one_sided_partial(
                 h_P_shared, kf0_P,
                 central_stash, kf0_C,
@@ -1944,7 +2010,7 @@ void GBComputationGroup::gb_fd_get_ll_grad_wrap(double *grad_out,
             gbfd_build_one_source(&tof, (void*) scratch, params_priv,
                                   t_start, T, N_sparse, nchannels, nparams,
                                   0, log2N,
-                                  &h_M_shared, &kf0_M, &f0g_M, &dts_M, 0.0, 0.0);
+                                  &h_M_shared, &kf0_M, &f0g_M, &dts_M, 0.0, 0.0, 0, true);
             double acc_m = gbfd_grad_one_sided_partial(
                 h_M_shared, kf0_M,
                 central_stash, kf0_C,

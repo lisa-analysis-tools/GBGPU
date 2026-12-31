@@ -88,6 +88,9 @@ F-statistics, and many data sets and noise curves in one call.
 - The phase of a third body in `GBGPUThirdBody`, and any phase that your own class adds in
   `add_to_phasing`, had the wrong sign. Only the development version had this error. The published 1.2.4,
   where the hook was `add_to_argS`, is right.
+- The templates and likelihoods of `GBFDComputations` have the abrupt start and end of the data in closed form, as
+  `run_wave` has. Before, they were wrong by up to 0.3 per cent of the power with 1024 points. With a taper or an edge
+  cut nothing changes.
 - `GBFDComputations.get_swap_ll_grad_fd` and `GBGPU.get_chi_sqared` are gone. The second never worked.
 - `GBGPU(orbits=...)` works without `force_backend` again.
 - The build option `GBGPU_WITH_SHAREDMEM` has no effect, and `backend.sharedmem` is gone.
