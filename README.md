@@ -12,7 +12,8 @@
 
 See the [documentation](https://lisa-analysis-tools.github.io/GBGPU/) for more details. This code was designed for [arXiv:2205.03461](https://arxiv.org/abs/2205.03461). If you use any part of this code, please cite [arXiv:2205.03461](https://arxiv.org/abs/2205.03461), its [Zenodo page](https://zenodo.org/records/16999246), [arXiv:0704.1808](https://arxiv.org/abs/0704.1808), and [arXiv:1806.00500](https://arxiv.org/abs/1806.00500).
 
-To install the latest release of `gbgpu` using `pip`, simply run:
+To install the latest release of `gbgpu` using `pip`, simply run the following. pip takes a beta version only if
+you name it, as in `pip install gbgpu==2.0.0b1`; otherwise you get the last release, 1.2.
 
 ```sh
 # For CPU-only version
