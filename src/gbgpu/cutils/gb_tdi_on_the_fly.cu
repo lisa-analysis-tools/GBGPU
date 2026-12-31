@@ -1208,7 +1208,6 @@ void gb_run_fd_wave_tdi_wrap(GBTDIonTheFly *tdi_on_fly,
 // - `gb_fd_swap_ll_kernel` + `GBComputationGroup::gb_fd_swap_ll_wrap`
 // - `gbfd_grad_one_sided_partial` helper for gradient paths
 // - `gb_fd_get_ll_grad_kernel` + `gb_fd_get_ll_grad_wrap`
-// - `gb_fd_swap_ll_grad_kernel` + `gb_fd_swap_ll_grad_wrap`
 // ============================================================================
 
 // ===========================================================================
@@ -1625,9 +1624,8 @@ void GBComputationGroup::gb_fd_swap_ll_wrap(
     }
 
 #ifdef __CUDACC__
-    // GPU path: TODO -- a dedicated dual-source kernel.  The CPU build is
-    // fully wired below and the GPU/CPU outputs match at the math level so
-    // adding a kernel is mechanical; deferred to keep this commit focused.
+    // There is no GPU kernel: it would need one that builds two sources at once.
+    // See docs/source/general/todos.rst
     (void) tof; (void) log2N;
     (void) d_h_add_out; (void) d_h_remove_out;
     (void) add_add_out; (void) remove_remove_out; (void) add_remove_out;
@@ -1966,182 +1964,6 @@ void GBComputationGroup::gb_fd_get_ll_grad_wrap(double *grad_out,
 }
 
 
-void GBComputationGroup::gb_fd_swap_ll_grad_wrap(
-    double *grad_add_out, double *grad_remove_out,
-    Orbits* orbits, TDIConfig *tdi_config, FDDomain *fd,
-    double *params_add_all, double *params_remove_all,
-    int *data_index_all, int *noise_index_all,
-    double *param_eps_add, double *param_eps_remove,
-    int num_bin, int nparams, double T, double t_start, double t_ref,
-    int N_sparse, int nchannels, int tdi_type)
-{
-    int log2N = 0;
-    {
-        int m = N_sparse;
-        while ((m & 1) == 0 && m > 1) { m >>= 1; ++log2N; }
-#ifndef __CUDACC__
-        if (m != 1) {
-            throw std::invalid_argument(
-                "gb_fd_swap_ll_grad_wrap: N_sparse must be a power of two.");
-        }
-#endif
-    }
-
-#ifdef __CUDACC__
-    (void) grad_add_out; (void) grad_remove_out;
-    (void) orbits; (void) tdi_config; (void) fd;
-    (void) params_add_all; (void) params_remove_all;
-    (void) data_index_all; (void) noise_index_all;
-    (void) param_eps_add; (void) param_eps_remove;
-    (void) num_bin; (void) nparams; (void) T;
-    (void) t_start; (void) t_ref; (void) N_sparse;
-    (void) nchannels; (void) tdi_type; (void) log2N;
-    // It used to print a line and leave the results at zero.
-    throw std::runtime_error(
-        "[gb_fd_swap_ll_grad_wrap] is not implemented on a GPU. Construct the Python class with "
-        "force_backend=\"cpu\".");
-#else
-    GBTDIonTheFly tof(orbits, tdi_config, T, t_ref);
-    int shared_bytes = tof.get_gb_fd_buffer_size(N_sparse, nchannels);
-    char  *scratch    = new char[shared_bytes];
-    cmplx *add_stash  = new cmplx[(size_t) nchannels * N_sparse];
-    cmplx *rem_stash  = new cmplx[(size_t) nchannels * N_sparse];
-
-    double params_add_priv[N_PARAMS_MAX];
-    double params_rem_priv[N_PARAMS_MAX];
-
-    for (int bin_i = 0; bin_i < num_bin; ++bin_i)
-    {
-        for (int i = 0; i < nparams; ++i)
-        {
-            params_add_priv[i] = params_add_all[bin_i * nparams + i];
-            params_rem_priv[i] = params_remove_all[bin_i * nparams + i];
-        }
-
-        // Central builds for the add and remove sources.
-        cmplx *h_addC_shared = NULL;
-        int    kf0_addC = 0;
-        double f0g_addC = 0.0, dts_addC = 0.0;
-        gbfd_build_one_source(&tof, (void*) scratch, params_add_priv,
-                              t_start, T, N_sparse, nchannels, nparams,
-                              0, log2N,
-                              &h_addC_shared, &kf0_addC, &f0g_addC, &dts_addC, 0.0, 0.0);
-        for (size_t idx = 0;
-             idx < (size_t) nchannels * (size_t) N_sparse; ++idx)
-            add_stash[idx] = h_addC_shared[idx];
-
-        cmplx *h_remC_shared = NULL;
-        int    kf0_remC = 0;
-        double f0g_remC = 0.0, dts_remC = 0.0;
-        gbfd_build_one_source(&tof, (void*) scratch, params_rem_priv,
-                              t_start, T, N_sparse, nchannels, nparams,
-                              0, log2N,
-                              &h_remC_shared, &kf0_remC, &f0g_remC, &dts_remC, 0.0, 0.0);
-        for (size_t idx = 0;
-             idx < (size_t) nchannels * (size_t) N_sparse; ++idx)
-            rem_stash[idx] = h_remC_shared[idx];
-
-        int data_index  = data_index_all[bin_i];
-        int noise_index = noise_index_all[bin_i];
-
-        // ------ add-side gradient: sign = +1, perturb the add params ------
-        for (int k = 0; k < nparams; ++k)
-        {
-            double eps_k = param_eps_add[k];
-            if (eps_k <= 0.0)
-            {
-                grad_add_out[bin_i * nparams + k] = 0.0;
-                continue;
-            }
-            double saved = params_add_priv[k];
-            const double inv_2eps = 1.0 / (2.0 * eps_k);
-
-            params_add_priv[k] = saved + eps_k;
-            cmplx *h_aP = NULL;
-            int kf0_aP = 0; double f0g_aP = 0.0, dts_aP = 0.0;
-            gbfd_build_one_source(&tof, (void*) scratch, params_add_priv,
-                                  t_start, T, N_sparse, nchannels, nparams,
-                                  0, log2N,
-                                  &h_aP, &kf0_aP, &f0g_aP, &dts_aP, 0.0, 0.0);
-            double acc_p = gbfd_grad_one_sided_partial(
-                h_aP, kf0_aP,
-                add_stash, kf0_addC,
-                rem_stash, kf0_remC,
-                N_sparse, nchannels, fd,
-                data_index, noise_index, tdi_type);
-
-            params_add_priv[k] = saved - eps_k;
-            cmplx *h_aM = NULL;
-            int kf0_aM = 0; double f0g_aM = 0.0, dts_aM = 0.0;
-            gbfd_build_one_source(&tof, (void*) scratch, params_add_priv,
-                                  t_start, T, N_sparse, nchannels, nparams,
-                                  0, log2N,
-                                  &h_aM, &kf0_aM, &f0g_aM, &dts_aM, 0.0, 0.0);
-            double acc_m = gbfd_grad_one_sided_partial(
-                h_aM, kf0_aM,
-                add_stash, kf0_addC,
-                rem_stash, kf0_remC,
-                N_sparse, nchannels, fd,
-                data_index, noise_index, tdi_type);
-
-            params_add_priv[k] = saved;
-            grad_add_out[bin_i * nparams + k] =
-                +4.0 * fd->df * (acc_p - acc_m) * inv_2eps;
-        }
-
-        // ------ remove-side gradient: sign = -1, perturb the remove params ------
-        for (int k = 0; k < nparams; ++k)
-        {
-            double eps_k = param_eps_remove[k];
-            if (eps_k <= 0.0)
-            {
-                grad_remove_out[bin_i * nparams + k] = 0.0;
-                continue;
-            }
-            double saved = params_rem_priv[k];
-            const double inv_2eps = 1.0 / (2.0 * eps_k);
-
-            params_rem_priv[k] = saved + eps_k;
-            cmplx *h_rP = NULL;
-            int kf0_rP = 0; double f0g_rP = 0.0, dts_rP = 0.0;
-            gbfd_build_one_source(&tof, (void*) scratch, params_rem_priv,
-                                  t_start, T, N_sparse, nchannels, nparams,
-                                  0, log2N,
-                                  &h_rP, &kf0_rP, &f0g_rP, &dts_rP, 0.0, 0.0);
-            double acc_p = gbfd_grad_one_sided_partial(
-                h_rP, kf0_rP,
-                add_stash, kf0_addC,
-                rem_stash, kf0_remC,
-                N_sparse, nchannels, fd,
-                data_index, noise_index, tdi_type);
-
-            params_rem_priv[k] = saved - eps_k;
-            cmplx *h_rM = NULL;
-            int kf0_rM = 0; double f0g_rM = 0.0, dts_rM = 0.0;
-            gbfd_build_one_source(&tof, (void*) scratch, params_rem_priv,
-                                  t_start, T, N_sparse, nchannels, nparams,
-                                  0, log2N,
-                                  &h_rM, &kf0_rM, &f0g_rM, &dts_rM, 0.0, 0.0);
-            double acc_m = gbfd_grad_one_sided_partial(
-                h_rM, kf0_rM,
-                add_stash, kf0_addC,
-                rem_stash, kf0_remC,
-                N_sparse, nchannels, fd,
-                data_index, noise_index, tdi_type);
-
-            params_rem_priv[k] = saved;
-            grad_remove_out[bin_i * nparams + k] =
-                -4.0 * fd->df * (acc_p - acc_m) * inv_2eps;
-        }
-    }
-
-    delete[] add_stash;
-    delete[] rem_stash;
-    delete[] scratch;
-#endif
-}
-
-
 // ============================================================================
 // Phase 3L.7f.3 (2026-06-04): GB chunked-WDM-heterodyne wrap methods.
 // Carved from lisa-on-gpu's TDIonTheFly.cu:6727-6854.
@@ -2319,8 +2141,9 @@ void GBComputationGroup::gb_wdm_het_get_fstat_ll_wrap(
 //     gb_signal_het_fill_global_in_kernel_wrap     (Stage 2b in-kernel)
 //     gb_signal_het_get_ll_grad_in_kernel_wrap     (central-diff grad)
 //
-// GPU branches are TODO (CPU fully wired). Pairs with the v2 signal-
-// het Python prototype at
+// On a GPU only the two that run on the reference and on the sparse FD
+// (make_reference and get_ll_in_kernel) have a kernel; the others throw. See
+// docs/source/general/todos.rst. Pairs with the v2 signal-het Python prototype at
 // LISAanalysistools/scripts/gb_chunked_het/gb_signal_het_wdm_v2.py.
 // ============================================================================
 
@@ -2354,7 +2177,7 @@ void GBComputationGroup::gb_wdm_het_get_fstat_ll_wrap(
 //        <h|h> = 0.5 * Re sum (B0 * r_outer + B1 * cross_drr)
 //      with r_outer / cross_drr handled differently for XYZ vs AE/AET.
 //
-// GPU branch: TODO (prints and returns; CPU fully wired).
+// CPU only: on a GPU it throws.
 // ============================================================================
 
 namespace {
@@ -2802,12 +2625,10 @@ void GBComputationGroup::gb_signal_het_get_ll_wrap(
 
 #ifdef __CUDACC__
     // GPU port deferred. CPU branch fully wired below; matches the pattern
-    // of gb_fd_swap_ll_grad_wrap (header comment line 861-862).
+    // of gb_fd_swap_ll_wrap.
     throw std::runtime_error(
-        "[gb_signal_het_get_ll_wrap] GPU implementation is a TODO -- the v2 signal-het CUDA "
-        "kernels are not implemented yet. Construct the Python class with "
-        "force_backend=\"cpu\" until then. (Silent zero-return previously "
-        "masqueraded as a successful call -- see the audit at GBGPU 2026-06-06.)");
+        "[gb_signal_het_get_ll_wrap] is not implemented on a GPU. Construct the Python class with "
+        "force_backend=\"cpu\".");
 #endif
 
     const int M = 2 * m_active_half_width + 1;
@@ -3696,8 +3517,7 @@ void GBComputationGroup::gb_signal_het_make_reference_wrap(
     // through L2 (~Nt*16 B, comfortably cached; the build runs once per
     // block/re-anchor, not per candidate). Devices where the full carve
     // FITS keep the historical all-shared launch, bit-for-bit.
-    //   (An earlier TODO here proposed host-side batched cuFFT as the
-    //   ceiling lift; the global-tw fallback achieves the capacity without
+    //   (The global-tw fallback achieves the capacity without
     //   restructuring the transforms, and keeps the fold/iDFT summation
     //   orders untouched. Decided BEFORE the transient allocations below so
     //   an over-budget config throws without leaking device buffers.)
@@ -3990,10 +3810,8 @@ void GBComputationGroup::gb_signal_het_fill_global_sparse_wrap(
 
 #ifdef __CUDACC__
     throw std::runtime_error(
-        "[gb_signal_het_fill_global_sparse_wrap] GPU implementation is a TODO -- the v2 signal-het CUDA "
-        "kernels are not implemented yet. Construct the Python class with "
-        "force_backend=\"cpu\" until then. (Silent zero-return previously "
-        "masqueraded as a successful call -- see the audit at GBGPU 2026-06-06.)");
+        "[gb_signal_het_fill_global_sparse_wrap] is not implemented on a GPU. Construct the Python "
+        "class with force_backend=\"cpu\".");
 #endif
 
     const int M = 2 * m_active_half_width + 1;
@@ -4214,10 +4032,8 @@ void GBComputationGroup::gb_signal_het_fill_global_in_kernel_wrap(
     gb_sighet_check_m_half(m_active_half_width);
 #ifdef __CUDACC__
     throw std::runtime_error(
-        "[gb_signal_het_fill_global_in_kernel_wrap] GPU implementation is a TODO -- the v2 signal-het CUDA "
-        "kernels are not implemented yet. Construct the Python class with "
-        "force_backend=\"cpu\" until then. (Silent zero-return previously "
-        "masqueraded as a successful call -- see the audit at GBGPU 2026-06-06.)");
+        "[gb_signal_het_fill_global_in_kernel_wrap] is not implemented on a GPU. Construct the "
+        "Python class with force_backend=\"cpu\".");
 #endif
 
     std::vector<cmplx>  X_het_raw((size_t) num_bin * nchannels * N_sparse_fd);
@@ -4304,10 +4120,8 @@ void GBComputationGroup::gb_signal_het_get_ll_grad_in_kernel_wrap(
 {
 #ifdef __CUDACC__
     throw std::runtime_error(
-        "[gb_signal_het_get_ll_grad_in_kernel_wrap] GPU implementation is a TODO -- the v2 signal-het CUDA "
-        "kernels are not implemented yet. Construct the Python class with "
-        "force_backend=\"cpu\" until then. (Silent zero-return previously "
-        "masqueraded as a successful call -- see the audit at GBGPU 2026-06-06.)");
+        "[gb_signal_het_get_ll_grad_in_kernel_wrap] is not implemented on a GPU. Construct the "
+        "Python class with force_backend=\"cpu\".");
 #endif
 
     std::vector<double> params_priv((size_t) nparams);

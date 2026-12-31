@@ -22,8 +22,6 @@
 #include <cmath>
 
 
-// # TODO: remove this
-CUDA_CALLABLE_MEMBER double Clight = LISACONSTANTS_SPEED_OF_LIGHT;
 using namespace std;
 
 // Recursive FFT function
@@ -179,7 +177,7 @@ void build_single_waveform(
 {
 
     using complex_type = cmplx;
-    double f_star = Clight / (L_arm * 2.0 * M_PI);
+    double f_star = LISACONSTANTS_SPEED_OF_LIGHT / (L_arm * 2.0 * M_PI);
 
     double eplus[9] = {0.};
     double ecross[9] = {0.};
@@ -318,9 +316,9 @@ void build_single_waveform(
             kdotr[1] += k[j] * r23[j];
             kdotr[2] += k[j] * r31[j];
 
-            kdotP[0] += (k[j] * P1[j]) / Clight;
-            kdotP[1] += (k[j] * P2[j]) / Clight;
-            kdotP[2] += (k[j] * P3[j]) / Clight;
+            kdotP[0] += (k[j] * P1[j]) / LISACONSTANTS_SPEED_OF_LIGHT;
+            kdotP[1] += (k[j] * P2[j]) / LISACONSTANTS_SPEED_OF_LIGHT;
+            kdotP[2] += (k[j] * P3[j]) / LISACONSTANTS_SPEED_OF_LIGHT;
 
             // 12
         }
@@ -456,7 +454,7 @@ void build_single_waveform(
 
     if (tdi2)
     {
-        omegaL = 2. * M_PI * f0 * (L_arm / Clight);
+        omegaL = 2. * M_PI * f0 * (L_arm / LISACONSTANTS_SPEED_OF_LIGHT);
         tdi2_factor = 2.0 * I * sin(2. * omegaL) * exp(-2. * I * omegaL);
         fctr3 *= tdi2_factor;
     }
@@ -3614,7 +3612,6 @@ void SharedMemoryFstatLikeComp(
 
     default:
     {
-        printf("CHECKING\n");
         throw std::invalid_argument("N must be a multiple of 2 between 32 and 2048.");
     }
     }

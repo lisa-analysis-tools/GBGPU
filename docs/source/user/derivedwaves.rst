@@ -11,8 +11,8 @@ does not declare them (it has no abstract methods), so a derived class must defi
 * ``special_get_N(amp, f0, T, *args, oversample=1)``: points per waveform when ``run_wave``
   gets no ``N``;
 * ``shift_frequency(fi, xi, *add_args)``: the instantaneous frequency at each spacecraft;
-* ``add_to_phasing(arg_phasing, f0, fdot, fddot, xi, *add_args)``: an extra phase in the
-  link-response phasing.
+* ``add_to_phasing(arg_phasing, f0, fdot, fddot, xi, *add_args)``: an extra phase of the
+  signal, added to ``arg_phasing``.
 
 :class:`gbgpu.gbgpu.GBGPU` implements them as identities (circular binaries) and is the
 template to copy. Only the Python path of ``run_wave`` applies the hooks' physics:
@@ -45,8 +45,7 @@ Third-body utility functions
 ****************************
 
 :func:`~gbgpu.thirdbody.third_body_factors` and :func:`~gbgpu.thirdbody.get_T2` convert
-physical triple parameters to the ``(A2, varpi, T2)`` inputs. See the warning in
-:func:`~gbgpu.thirdbody.third_body_factors`: as written it stops with ``NameError``.
+physical triple parameters to the ``(A2, varpi, T2)`` inputs.
 
 .. autofunction:: gbgpu.thirdbody.third_body_factors
 

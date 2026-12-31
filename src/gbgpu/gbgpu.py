@@ -125,9 +125,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             ``(package, flavor)`` tuple are also accepted (see
             :class:`gbgpu.parallelbase.GBGPUParallelModule`). The backend must carry the
             GB ``sharedmem`` wrap. Default ``None`` takes the first loadable entry of
-            :meth:`supported_backends`; those are bare flavors, which resolve to the first
-            registered backend of that flavor (``gbt_*`` when gpubackendtools registered
-            first), not necessarily a ``gbgpu_*`` one, so pass a flavor explicitly.
+            :meth:`supported_backends`: a GPU if there is one, else the CPU.
         t0 (float, optional): Absolute time [s] of the start of the observation window:
             spacecraft positions are evaluated at ``t0 + linspace(0, T, N, endpoint=False)``
             and the source parameters are defined there. Default ``None`` uses
@@ -227,12 +225,9 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         """Backend candidates for ``force_backend=None``, most preferred first.
 
         Returns:
-            list[str]: The BARE flavors ``["cuda13x", "cuda12x", "cuda11x", "cpu"]``
-            (:meth:`~gpubackendtools.parallelbase.ParallelModuleBase.GPU_RECOMMENDED`),
-            without the ``gbgpu_`` prefix, so the default pick can land on another
-            package's backend (see the class ``force_backend`` argument).
+            list[str]: ``gbgpu_cuda13x``, ``gbgpu_cuda12x``, ``gbgpu_cuda11x``, ``gbgpu_cpu``.
         """
-        return cls.GPU_RECOMMENDED()
+        return [cls._BACKEND_PREFIX + "_" + flavor for flavor in cls.GPU_RECOMMENDED()]
 
     # ---- CPU/GPU dispatch helpers ----
     # `self.gpus is None` -> CPU mode (or single-GPU on a single-device
@@ -687,7 +682,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         Raises:
             ValueError: If ``AETf`` holds only A and E (C path with ``"AE"``).
         """
-        if self.AETf.shape[1] == 2: # TODO: can this be removed?
+        if self.AETf.shape[1] == 2:
             raise ValueError("Requesting T channel when AE was generated.")
 
         return self.AETf[:, 2].T.flatten()
@@ -895,10 +890,11 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             + 1 / 3 * np.pi * fddot[:, None, None] * (xi**3)
         )
 
+        # a derived class adds to the phase of the signal, before the sign turns below
+        argS[:] = self.add_to_phasing(argS, f0, fdot, fddot, xi, *add_args)
+
         # called kdotP in LDC code
         arg_phasing = om[:, None, None] * kdotP - argS
-        # arg_phasing[:] = self.add_to_phasing(arg_phasing, f0, fdot, fddot, xi, *add_args)
-        arg_phasing[:] = getattr(self, "add_to_phasing")(arg_phasing, f0, fdot, fddot, xi, *add_args)
         
         # get Gs transfer functions
         Gs = dict()
@@ -911,7 +907,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             ("13", "31", 0),
         ]:
 
-            # TODO: evolution of the amplitude
+            # The amplitude does not evolve: see docs/source/general/todos.rst
             arg_ij = 0.5 * fonfs[:, s, :] * (1 + kdotr[ij])
             Gs[ij] = (
                 0.25
@@ -1148,7 +1144,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         params = self._with_ref_phase(params)
 
         if N is None:
-            # TODO: G
             N = get_N(self.xp.asarray(params[:, 0]), self.xp.asarray(params[:, 1]), T, oversample=oversample)
             if self.xp.any(N == 0):
                 raise ValueError("N contains zeros.")
@@ -1204,14 +1199,12 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 num_data.append(1)
                 assert t.shape[0] == nchannels
                 data_length = t.shape[1]
-                # TODO: print("check this does not create memory issues")
                 data_minus_template_in[t_i] = t.flatten()
 
             else:
                 ntemplate, _nchannels, data_length = t.shape
                 num_data.append(ntemplate)
                 assert _nchannels == nchannels
-                # TODO: print("check this does not create memory issues")
                 
                 data_minus_template_in[t_i] = t.flatten()
 
@@ -1335,8 +1328,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 
                 else:
                     assert isinstance(start_freq_ind, self.xp.ndarray) and start_freq_ind.dtype == np.int32
-                    # TODO: fix this num_data
-                    
+                    # the same start for every GPU: see docs/source/general/todos.rst
                     start_freq_ind_tmp = start_freq_ind
                 assert len(start_freq_ind_tmp) == num_data[gpu_i]
 
@@ -1492,7 +1484,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         
         if N is None:
-            # TODO: G
             #params are different for fstat
             N = get_N(self.xp.full_like(params[:, 0], 1e-25), self.xp.asarray(params[:, 0]), T, oversample=oversample)
             if self.xp.any(N == 0):
@@ -1549,14 +1540,12 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 num_data.append(1)
                 assert t.shape[0] == nchannels
                 data_length = t.shape[1]
-                # TODO: print("check this does not create memory issues")
                 data_minus_template_in[t_i] = t.flatten()
 
             else:
                 ntemplate, _nchannels, data_length = t.shape
                 num_data.append(ntemplate)
                 assert _nchannels == nchannels
-                # TODO: print("check this does not create memory issues")
                 
                 data_minus_template_in[t_i] = t.flatten()
 
@@ -1675,7 +1664,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 
                 else:
                     assert isinstance(start_freq_ind, self.xp.ndarray) and start_freq_ind.dtype == np.int32
-                    # TODO: fix this num_data
+                    # the same start for every GPU: see docs/source/general/todos.rst
                     start_freq_ind_tmp = start_freq_ind
                 assert len(start_freq_ind_tmp) == num_data[gpu_i]
                     
@@ -1719,7 +1708,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         for gpu, inds_gpu, inputs_tmp in inputs_in:
             with self._xp_device(main_device):
                 self._xp_sync()
-                # TODO: change inside to double instead of cmplx?
                 M_mat[inds_gpu] = inputs_tmp[0][:].reshape(-1, 4, 4).real
                 N_arr[inds_gpu] = inputs_tmp[1][:].reshape(-1, 4).real
                 
@@ -1761,250 +1749,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         except AttributeError:
             return fstat_logl
 
-    # TODO check: keep/remove/document -- broken, never computes (NameError on gpu_i); no callers
-    def get_chi_sqared(
-        self,
-        params,
-        psd,
-        phase_maximize=False,
-        start_freq_ind=0,
-        noise_index=None,
-        use_c_implementation=True,
-        N: int=None,
-        T=4 * YRSID_SI,
-        dt=10.0,
-        oversample=1,
-        return_cupy=False,
-        **kwargs,
-    ):
-        """Pairwise chi-squared between binaries (unfinished; does not compute anything).
-
-        Intended to give ``-1/2 <h1 - h2|h1 - h2>`` for every pair of binaries with the
-        ``SharedMemoryChiSquaredComp_wrap`` kernel. As written the kernel call is commented
-        out, both ``start_freq_ind`` branches index ``num_data[gpu_i]`` with an undefined
-        ``gpu_i`` (``NameError``), and nothing is returned. The original body is kept as
-        comments below the method.
-
-        Args:
-            params (xp.ndarray): ``(num_bin, 9)`` parameters (only ``amp`` and ``f0`` are read,
-                for ``get_N``).
-            psd (xp.ndarray): ``(num_psd, nchannels, data_length)`` noise weights; a non-array
-                raises ``NotImplementedError``.
-            phase_maximize, use_c_implementation, return_cupy: Unused by the body as written.
-            oversample (int, optional): Multiplier on the automatic ``N``.
-            **kwargs: Unused.
-            start_freq_ind (int or xp.ndarray, optional): First-bin index of ``psd``.
-            noise_index (xp.ndarray, optional): ``(num_bin,)`` int32 psd rows.
-            N (int, optional): Template length (``get_N`` maximum when ``None``).
-            T (float, optional): Observation time [s], truncated to ``int(T / dt) * dt``.
-            dt (float, optional): Sampling cadence [s].
-
-        Returns:
-            None: Nothing (the method raises ``NameError`` before finishing).
-        """
-
-        if self.gpus is not None:
-            # set first index gpu device to control main operations
-            self._xp_set_device(self.gpus[0])
-
-        # get number of observation points and adjust T accordingly
-        N_obs = int(T / dt)
-        T = N_obs * dt
-
-        self.num_bin = num_bin = params.shape[0]
-
-        if N is None:
-            # TODO: G
-            N = get_N(self.xp.asarray(params[:, 0]), self.xp.asarray(params[:, 1]), T, oversample=oversample).max().item()
-
-        # else N will be int
-
-        df = self.df = 1. / T
-
-        # get shape of information
-        if not isinstance(psd, self.xp.ndarray):
-            raise NotImplementedError
-
-        num_data, nchannels, data_length = psd.shape
-        
-        if nchannels < 2:
-            raise ValueError("Calculates for A and E channels.")
-        elif nchannels > 2:
-            warnings.warn("Only calculating A and E channels here currently.")
-
-        df = self.df  = 1. / T
-        psd = [dat.copy().flatten() for dat in psd.transpose(1, 0, 2)]
-
-        if noise_index is None:
-            noise_index = self.xp.zeros(self.num_bin, dtype=self.xp.int32)
-
-        # check that index values are ready for computation
-        assert noise_index.dtype == self.xp.int32
-
-        comparison_length = len(psd[0])
-
-        assert noise_index.max() * data_length <= comparison_length
-
-        if isinstance(start_freq_ind, int):
-            start_freq_ind_tmp = self.xp.full(num_data[gpu_i], start_freq_ind, dtype=np.int32)
-        
-        else:
-            assert isinstance(start_freq_ind, self.xp.ndarray) and start_freq_ind.dtype == np.int32
-            # TODO: fix this num_data
-            start_freq_ind_tmp = start_freq_ind
-        assert len(start_freq_ind_tmp) == num_data[gpu_i]
-              
-        num_here = params.shape[0]
-
-        num_comps_all = int(num_here * (num_here + 1) / 2) - num_here
-
-        # initialize Likelihood terms <d|h> and <h|h>
-        h1_h1 = self.xp.zeros(num_comps_all, dtype=self.xp.complex128)
-        h2_h2 = self.xp.zeros(num_comps_all, dtype=self.xp.complex128)        
-        h1_h2 = self.xp.zeros(num_comps_all, dtype=self.xp.complex128)        
-    
-    #! ======================================================================
-    # TODO: check if we actually need chi_squared because it has some errors, additionally, it is not updated for Mojito orbits.
-    # def get_chi_sqared(
-    #     self,
-    #     params,
-    #     psd,
-    #     phase_maximize=False,
-    #     start_freq_ind=0,
-    #     noise_index=None,
-    #     use_c_implementation=True,
-    #     N: Optional[int] = None,
-    #     T=4 * YRSID_SI,
-    #     dt=10.0,
-    #     oversample=1,
-    #     return_cupy=False,
-    #     **kwargs,
-    # ):
-    #     """Get batched log likelihood
-
-    #     Generate the individual log likelihood for a batched set of Galactic binaries.
-    #     This is also GPU/CPU agnostic.
-
-        gpu = self.xp.cuda.runtime.getDevice() if hasattr(self.xp, "cuda") else -1
-        do_synchronize = True
-
-    #     Raises:
-    #         TypeError: If data arrays are NumPy/CuPy while template arrays are CuPy/NumPy.
-
-    #     Returns:
-    #         1D double np.ndarray: Log likelihood values associated with each binary.
-
-    #     """
-
-    #     if self.gpus is not None:
-    #         # set first index gpu device to control main operations
-    #         self.xp.cuda.runtime.setDevice(self.gpus[0])
-
-    #     # get number of observation points and adjust T accordingly
-    #     N_obs = int(T / dt)
-    #     T = N_obs * dt
-
-    #     self.num_bin = num_bin = params.shape[0]
-
-    #     if N is None:
-    #         # TODO: G
-    #         N = get_N(self.xp.asarray(params[:, 0]), self.xp.asarray(params[:, 1]), T, oversample=oversample).max().item()
-
-    #     # else N will be int
-
-    #     df = self.df = 1. / T
-
-    #     # get shape of information
-    #     if not isinstance(psd, self.xp.ndarray):
-    #         raise NotImplementedError
-
-    #     num_data, nchannels, data_length = psd.shape
-        
-    #     if nchannels < 2:
-    #         raise ValueError("Calculates for A and E channels.")
-    #     elif nchannels > 2:
-    #         warnings.warn("Only calculating A and E channels here currently.")
-
-    #     psd = [dat.copy().flatten() for dat in psd.transpose(1, 0, 2)]
-
-    #     if noise_index is None:
-    #         noise_index = self.xp.zeros(self.num_bin, dtype=self.xp.int32)
-
-    #     # check that index values are ready for computation
-    #     assert noise_index.dtype == self.xp.int32
-
-    #     comparison_length = len(psd[0])
-
-    #     assert noise_index.max() * data_length <= comparison_length
-
-    #     if isinstance(start_freq_ind, int):
-    #         start_freq_ind_tmp = self.xp.full(num_data[gpu_i], start_freq_ind, dtype=np.int32)
-        
-    #     else:
-    #         assert isinstance(start_freq_ind, self.xp.ndarray) and start_freq_ind.dtype == np.int32
-    #         # TODO: fix this num_data
-    #         start_freq_ind_tmp = start_freq_ind
-    #     assert len(start_freq_ind_tmp) == num_data[gpu_i]
-              
-    #     num_here = params.shape[0]
-
-    #     num_comps_all = int(num_here * (num_here + 1) / 2) - num_here
-
-    #     # initialize Likelihood terms <d|h> and <h|h>
-    #     h1_h1 = self.xp.zeros(num_comps_all, dtype=self.xp.complex128)
-    #     h2_h2 = self.xp.zeros(num_comps_all, dtype=self.xp.complex128)        
-    #     h1_h2 = self.xp.zeros(num_comps_all, dtype=self.xp.complex128)        
-    
-    #     amp, f0, fdot, fddot, phi0, iota, psi, lam, beta = [self.xp.atleast_1d(self.xp.asarray(pars_tmp.copy()))for pars_tmp in params.T]
-    #     self.num_bin = num_bin = len(amp)
-
-    #     theta = np.pi / 2 - beta
-
-    #     gpu = self.xp.cuda.runtime.getDevice()
-    #     do_synchronize = True
-
-    #     # raise NotImplementedError
-    # TODO check if T dependence is not spacecraft related
-    #     self.backend.sharedmem.SharedMemoryChiSquaredComp_wrap(
-    #         h1_h1,
-    #         h2_h2,
-    #         h1_h2,
-    #         psd[0],
-    #         psd[1],
-    #         noise_index,
-    #         amp, f0, fdot, fddot, phi0, iota, psi, lam, theta, T, dt, N, num_bin, start_freq_ind_tmp, data_length, gpu, do_synchronize, num_data, num_psd
-    #     )
-
-
-    #     if phase_maximize:
-    #         self.non_marg_h1_h2 = h1_h2.copy()
-    #         try:
-    #             self.non_marg_h1_h2 = self.non_marg_h1_h2.get()
-    #         except AttributeError:
-    #             pass
-
-    #         h1_h2 = self.xp.abs(h1_h2)
-
-    #     # store these likelihood terms for later if needed
-    #     self.h1_h1 = h1_h1
-    #     self.h2_h2 = h2_h2
-    #     self.normalized_corr = h1_h2 / np.sqrt(h1_h1 * h2_h2)
-
-    #     # compute Likelihood
-    #     chi_squared_out = -1.0 / 2.0 * (h1_h1 + h2_h2 - 2 * h1_h2).real
-
-    #     if return_cupy:
-    #         return chi_squared_out
-
-    #     # back to CPU if on GPU
-    #     try:
-    #         return chi_squared_out.get()
-
-    #     except AttributeError:
-    #         return chi_squared_out
-    #! ======================================================================
-
-    
     def fill_global_template(
         self, group_index, templates, A, E, start_inds, N=None, start_freq_ind=0
     ):
@@ -2205,7 +1949,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         params = self._with_ref_phase(params)
 
         if N is None:
-            # TODO: G
             N = get_N(self.xp.asarray(params[:, 0]), self.xp.asarray(params[:, 1]), T, oversample=oversample)
             if self.xp.any(N == 0):
                 raise ValueError("N contains zeros.")
@@ -2312,7 +2055,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                     
                     else:
                         assert isinstance(start_freq_ind, self.xp.ndarray) and start_freq_ind.dtype == np.int32
-                        # TODO: fix this num_templates
+                        # the same start for every GPU: see docs/source/general/todos.rst
                         start_freq_ind_tmp = start_freq_ind
                     assert len(start_freq_ind_tmp) == num_templates[gpu_i]
                     
@@ -2347,81 +2090,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
             self.xp.cuda.runtime.setDevice(main_device)
             self.xp.cuda.runtime.deviceSynchronize()
-            
-                # else:
-                #     amp, f0, fdot, fddot, phi0, iota, psi, lam, beta = [self.xp.atleast_1d(self.xp.asarray(pars_tmp.copy()))for pars_tmp in params_N.T]
-                #     self.num_bin = num_bin = len(amp)
-
-                #     theta = np.pi / 2 - beta
-
-                #     # get shape of information
-                #     if isinstance(templates, self.xp.ndarray):
-                #         total_groups, nchannels, data_length = templates.shape
-                #         if nchannels < 2:
-                #             raise ValueError("Calculates for A and E channels.")
-                #         elif nchannels > 2:
-                #             warnings.warn("Only calculating A and E channels here currently.")
-
-                #     # check if arrays are of same type
-                #     else:
-                #         raise_it = True
-                #         if isinstance(templates, list):
-                #             if isinstance(templates[0], self.xp.ndarray):
-                #                 if templates[0].ndim == 1:
-                #                     if data_length is not None:
-                #                         raise_it = False
-
-                #             elif isinstance(templates[0], list):
-                #                 if templates[0][0].ndim == 1:
-                #                     if data_length is not None:
-                #                         raise_it = False
-
-                #         if raise_it:
-                #             raise TypeError(
-                #                 "Make sure the data arrays are the same type as template arrays (cupy vs numpy). If providing them as lists of flattened (must be flat) arrays for memory efficiency, you must provide the data_length kwarg."
-                #             )
-
-                #         total_length = templates[0].shape[0]
-                        
-                #         total_groups = total_length / data_length / 2  # 2 channels A and E
-
-                #         try:
-                #             assert float(int(total_groups)) == float(total_groups) and total_groups > 0
-                #         except AssertionError:
-                #             breakpoint()
-
-                #         total_groups = int(total_groups)
-
-                #     group_index_in = self.xp.asarray(group_index_N, dtype=self.xp.int32)
-                #     factors_in = self.xp.asarray(factors_N)
-                    
-                #     # prepare temporary buffers for C/CUDA
-                #     # These are required to ensure the python memory order
-                #     # is read properly in C/CUDA
-                #     if isinstance(templates, list):
-                #         template_A = templates[0]
-                #         template_E = templates[1]
-                #     else:
-                #         template_A = self.xp.zeros_like(
-                #             templates[:, 0], dtype=self.xp.complex128
-                #         ).flatten()
-                #         template_E = self.xp.zeros_like(
-                #             templates[:, 1], dtype=self.xp.complex128
-                #         ).flatten()
-                    
-                #     gpu = self.xp.cuda.runtime.getDevice()
-                #     do_synchronize = True
-                #     SharedMemoryGenerateGlobal_wrap(
-                #         template_A,
-                #         template_E,
-                #         group_index_in,
-                #         factors_in,
-                #         amp, f0, fdot, fddot, phi0, iota, psi, lam, theta, T, dt, N_here, num_bin, start_freq_ind, data_length, gpu, do_synchronize
-                #     )
-
-                #     if isinstance(templates, self.xp.ndarray):
-                #         templates[:, 0] += template_A.reshape(total_groups, data_length)
-                #         templates[:, 1] += template_E.reshape(total_groups, data_length)
 
         elif not self.backend.uses_cupy:
             # CPU path: mirrors the GPU branch above but without any
@@ -2585,7 +2253,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         params_remove = self._with_ref_phase(params_remove)
         
         if N is None:
-            # TODO: G
             N = get_N(self.xp.asarray(params_add[:, 0]), self.xp.asarray(params_add[:, 1]), T, oversample=oversample)
             if self.xp.any(N == 0):
                 raise ValueError("N contains zeros.")
@@ -2641,14 +2308,12 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 num_data.append(1)
                 assert t.shape[0] == nchannels
                 data_length = t.shape[1]
-                # TODO: print("check this does not create memory issues")
                 data_minus_template_in[t_i] = t.flatten()
 
             else:
                 ntemplate, _nchannels, data_length = t.shape
                 num_data.append(ntemplate)
                 assert _nchannels == nchannels
-                # TODO: print("check this does not create memory issues")
                 
                 data_minus_template_in[t_i] = t.flatten()
 
@@ -2763,7 +2428,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                     
                     else:
                         assert isinstance(start_freq_ind, self.xp.ndarray) and start_freq_ind.dtype == np.int32
-                        # TODO: fix this num_data
+                        # the same start for every GPU: see docs/source/general/todos.rst
                         start_freq_ind_tmp = start_freq_ind
                     assert len(start_freq_ind_tmp) == num_data[gpu_i]
 
@@ -2934,19 +2599,14 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             ``len(arange(0, fmax + df, df))``.
 
         Raises:
-            ValueError: If ``T`` exceeds ``orbits.t_base.max()``, or from :meth:`run_wave`.
+            ValueError: From :meth:`run_wave`, also when the observation, from its start
+                time on, is not covered by the orbits.
         """
 
         # get binspacing
         if fmax is None:
             fmax = 1 / (2 * dt)
         
-        # TODO: change to t0 since this is orbit related
-        if T > self.orbits.t_base.max():
-            raise ValueError(
-                f"Observation time ({T}) is larger than length of time in orbital information ({self.orbits.t_base.max()})"
-            )
-
         # adjust inputs for run wave
         N_obs = int(T / dt)
         T = N_obs * dt
@@ -3354,8 +3014,8 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
                         dh[:, i] = (-h_I_up_2eps + h_I_down_2eps + 8.0 * (h_I_up_eps - h_I_down_eps)) / (12.0 * eps)
 
-                # TODO: Possibly add a check for scenario where \pm 2\epsilon is outside of freq band?
-                
+                # Steps that leave the band are not caught: see docs/source/general/todos.rst
+
                 # compute Information matrix via inner products
                 if tdi_channel_setup == "XYZ":
                     # dh shape = [num_bins, num_derivs, 3, N]
@@ -3375,205 +3035,6 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 info_matrix = info_matrix.get()
 
             return info_matrix
-    #* Old infomatrix setup
-    # def information_matrix(
-    #     self,
-    #     params,
-    #     psd,
-    #     inds=None,
-    #     eps: float = 1e-9,
-    #     parameter_transforms: Dict = {},
-    #     easy_central_difference: bool = False,
-    #     noise_index=None,
-    #     adjust_inplace=False,
-    #     use_c_implementation: bool = False,
-    #     N = None,
-    #     T: float = 4 * YRSID_SI,
-    #     dt: float = 10.0,
-    #     data_length=None,
-    #     data_splits=None,
-    #     tdi_channel_setup: str = "AE",
-    #     num_per_gpu: Optional[int] = None,
-    #     oversample: int = 1,
-    #     return_cupy: bool = False,
-    #     tdi2: bool = False,
-    #     window: Optional[str] = None,
-    #     window_alpha: float = 0.0,
-    #     batch_size: int = 1000,
-    #     **kwargs
-    # ):
-    #     """Get the information matrix for a batch.
-
-    #     This function computes the Information matrix for a batch of Galactic binaries.
-    #     It uses a 2nd order calculation for the derivative if ``easy_central_difference`` is ``False``:
-
-    #     ..math:: \\frac{dh}{d\\lambda_i} = \\frac{-h(\\lambda_i + 2\\epsilon) + h(\\lambda_i - 2\\epsilon) + 8(h(\\lambda_i + \\epsilon) - h(\\lambda_i - \\epsilon))}{12\\epsilson}
-
-    #     Otherwise, it will just calculate the derivate with a first-order central difference.
-        
-    #     This function calculates the Information Matrix dynamically. It internally
-    #     handles memory-safe batching if running in Python, or dispatches the entire
-    #     array to the C++/CUDA backend if `use_c_implementation=True`.
-        
-    #     Args:
-    #         params (2D double np.ndarrays): Parameters of all binaries to be calculated.
-    #             Shape should be (num_sources, num_params).
-    #         psd (xp.ndarray): The 1D flattened linear_psd_arr from AnalysisContainerArray.
-    #         noise_index (1D int np.ndarray): Specific walker indices mapped to the binaries.
-    #         data_length (int): Length of the original time-domain data stream.
-    #         inds (1D int np.ndarray, optional): Indices of the parameters to test.
-    #         eps (double, optional): Step to take when calculating the derivative. Default is ``1e-9``.
-    #         parameter_transforms (dict, optional): Dictionary containing the parameter transform functions.
-    #         easy_central_difference (bool, optional): If ``True``, compute derivatives with a first-order difference.
-    #         use_c_implementation (bool): If True, invokes the C++/CUDA backend.
-    #         batch_size (int): Chunk size to use to prevent VRAM overflow when running the Python backend.
-            
-    #     Returns:
-    #         3D xp.ndarray: Information Matrices for all binaries with shape: ``(num_sources, num_derivs, num_derivs)``.        
-    #     """
-    #     # param shape now follows the other methods of gbgpu
-    #     params = self.xp.atleast_2d(params)
-    #     self.num_bin = num_bin = params.shape[0]
-    #     num_params = params.shape[1]
-
-    #     if N is None:
-    #         N = get_N(self.xp.asarray(params[:, 0]), self.xp.asarray(params[:, 1]), T, oversample=oversample)
-    #         if self.xp.any(N == 0):
-    #             breakpoint()
-    #     else:
-    #         if isinstance(N, self.xp.ndarray):
-    #             assert params.shape[0] == N.shape[0]
-    #         elif isinstance(N, (int, self.xp.integer)):
-    #             N = self.xp.full(params.shape[0], N)
-
-    #     if inds is None:
-    #         inds = self.xp.arange(num_params)
-    #     else:
-    #         inds = self.xp.asarray(inds, dtype=self.xp.int32)
-            
-    #     if noise_index is None:
-    #         noise_index = self.xp.zeros(num_bin, dtype=self.xp.int32)
-        
-    #     num_derivs = len(inds)
-        
-    #     q_check = (params[:, 1] / 1000.0 * T).astype(self.xp.int32) 
-    #     start_freq_inds = start_freq_inds = (q_check - N / 2).astype(self.xp.int32) # needed for psd slicing
-    #     self.df = 1 / T
-        
-    #     info_matrix = self.xp.zeros((num_bin, num_derivs, num_derivs), dtype=self.xp.float64)
-        
-    #     if True:
-    #         assert self.gpus is not None and len(self.gpus) == 1, "GPU setup for infomatrix is incorrect"
-    #         psd = psd[self.gpus[0]] # assume that we are working on one gpu for now, for multi gpu we will likely shift to c++/cuda
-    #         if tdi_channel_setup == "XYZ":
-    #             reshaped_psd = psd.reshape(-1, 3, 3, data_length)
-    #         else:
-    #             reshaped_psd = psd.reshape(-1, len(tdi_channel_setup), data_length)
-            
-    #         # I think this is fine for now, cannot have multiple N when setting up dh later   
-    #         N_val = int(N.max().item()) if isinstance(N, self.xp.ndarray) else int(N)
-    #         info_matrix = self.xp.zeros((num_bin, num_derivs, num_derivs), dtype=self.xp.float64)
-
-    #         waveform_kwargs: Dict[str, Any] = dict(
-    #                 N=N_val,T=T, dt=dt, oversample=oversample, tdi2=tdi2,
-    #                 tdi_channel_setup=tdi_channel_setup, use_c_implementation=use_c_implementation,
-    #                 window=window, window_alpha=window_alpha
-    #             )
-            
-    #         # batching here to avoid memory allocation issues (dh is of size 10000x9x3x1024=4.4 GBytes)
-    #         batches = self.xp.arange(0, num_bin, batch_size, dtype=self.xp.int32)
-    #         if batches[-1] < num_bin:
-    #             batches = self.xp.concatenate([batches, self.xp.array([num_bin], dtype=self.xp.int32)])
-            
-    #         for start, end in zip(batches[:-1], batches[1:]):
-    #             batched_params = params[start:end]
-    #             noise_idx_batch = noise_index[start:end]
-    #             start_idx_batch = start_freq_inds[start:end]
-    #             num_bin_batch = int(end - start)
-                
-    #             # Get correct psd slice for each binary out of psd_linear_arr
-    #             f_idx = start_idx_batch[:, None] + self.xp.arange(N_val)
-    #             w_idx = self.xp.asarray(noise_idx_batch)
-                
-    #             if tdi_channel_setup == "XYZ":
-    #                 w_idx_exp = w_idx[:, None, None, None]               
-    #                 c1_idx = self.xp.arange(3)[None, :, None, None]       
-    #                 c2_idx = self.xp.arange(3)[None, None, :, None]      
-    #                 f_idx_exp = f_idx[:, None, None, :]                  
-    #                 inv_csd = reshaped_psd[w_idx_exp, c1_idx, c2_idx, f_idx_exp]
-    #             else: # csd is assumed to be diagonal
-    #                 w_idx_exp = w_idx[:, None, None]
-    #                 c_idx = self.xp.arange(psd.shape[1])[None, :, None]
-    #                 f_idx_exp = f_idx[:, None, :]
-    #                 inv_psd = reshaped_psd[w_idx_exp, c_idx, f_idx_exp]
-                
-    #             dh = self.xp.zeros(
-    #                 (num_bin_batch, num_derivs, len(tdi_channel_setup), N_val), 
-    #                 dtype=self.xp.complex128
-    #             )
-
-    #             def get_wave(params_to_run): # seperate function for wave_gen since it is used often
-    #                 transformed_params = params_to_run.T.copy()
-    #                 if parameter_transforms:
-    #                     transformed_params = self._apply_parameter_transforms(
-    #                         transformed_params, 
-    #                         parameter_transforms
-    #                     )
-    #                 self.run_wave(*transformed_params, **waveform_kwargs)
-    #                 wave_out = self.XYZf.copy() if tdi_channel_setup == "XYZ" else self.AETf.copy()
-    #                 return wave_out
-
-    #             for i, ind in enumerate(inds):
-    #                 # 1 eps up derivative
-    #                 params_up_1 = batched_params.copy()
-    #                 params_up_1[:, ind] += eps * batched_params[:, ind]
-    #                 h_I_up_eps = get_wave(params_up_1)
-
-    #                 # 1 eps down derivative
-    #                 params_down_1 = batched_params.copy()
-    #                 params_down_1[:, ind] -= eps * batched_params[:, ind]
-    #                 h_I_down_eps = get_wave(params_down_1)
-
-    #                 if easy_central_difference: # compute derivative and store
-    #                     dh[:, i] = (h_I_up_eps - h_I_down_eps) / (2.0 * eps)
-                        
-    #                 else: # higher degree derivative computation
-    #                     # 2 eps up derivative
-    #                     params_up_2 = batched_params.copy()
-    #                     params_up_2[:, ind] += 2.0 * eps * batched_params[:, ind]
-    #                     h_I_up_2eps = get_wave(params_up_2)
-
-    #                     # 2 eps down derivative
-    #                     params_down_2 = batched_params.copy()
-    #                     params_down_2[:, ind] -= 2.0 * eps * batched_params[:, ind]
-    #                     h_I_down_2eps = get_wave(params_down_2)
-
-    #                     dh[:, i] = (-h_I_up_2eps + h_I_down_2eps + 8.0 * (h_I_up_eps - h_I_down_eps)) / (12.0 * eps)
-
-    #             # TODO: Possibly add a check for scenario where \pm 2\epsilon is outside of freq band?
-                
-    #             # compute Information matrix via inner products
-    #             if tdi_channel_setup == "XYZ":
-    #                 # dh shape = [num_bins, num_derivs, 3, N]
-    #                 # inv_csd shape = [num_bins, 3, 3, N]
-    #                 # b=num_bins, i=deriv1, c=chan1, k=freq_bin, d=chan2, j=deriv2
-    #                 info_matrix[start:end] = 4.0 * self.df * self.xp.einsum(
-    #                     "bick,bcdk,bjdk->bij", dh.conj(), inv_csd, dh
-    #                 ).real
-    #                 # output shape = [num_bin, num_derivs, num_derivs]
-    #             else:
-    #                 # similar indices as above, but inv_psd is diagonal
-    #                 info_matrix[start:end] = 4.0 * self.df * self.xp.einsum(
-    #                     "bick,bjck,bck->bij", dh.conj(), dh, inv_psd
-    #                 ).real
-
-    #         if self.backend.name == "gpu" and not return_cupy:
-    #             info_matrix = info_matrix.get()
-
-    #         return info_matrix
-        
-    
- 
 
 
 class GBGPU(GBGPUBase):
@@ -3679,15 +3140,13 @@ class GBGPU(GBGPUBase):
         return fi
 
     def add_to_phasing(self, arg_phase, f0, fdot, fddot, xi, *args):
-        """Hook: add an extra phase to the link-response phasing (identity here).
+        """Hook: add an extra phase to the phase of the signal (identity here).
 
-        :meth:`_construct_slow_part` forms ``arg_phasing = om * kdotP - argS`` (``om = 2 pi
-        f0``, ``kdotP`` the propagation delay to each spacecraft, ``argS`` the source phase)
-        and passes it through this hook before building the transfer functions. (Original
-        author note: the new C code still needs checking against this.)
+        :meth:`_construct_slow_part` passes the phase of the source at each spacecraft through
+        this hook, before it combines it with the delay to the spacecraft.
 
         Args:
-            arg_phase (xp.ndarray): Phasing ``(num_bin, 3, N)`` [rad].
+            arg_phase (xp.ndarray): Phase of the signal, ``(num_bin, 3, N)`` [rad].
             f0 (xp.ndarray): ``(num_bin,)`` frequencies [Hz].
             fdot (xp.ndarray): ``(num_bin,)`` frequency derivatives [Hz/s].
             fddot (xp.ndarray): ``(num_bin,)`` second derivatives [Hz/s^2].

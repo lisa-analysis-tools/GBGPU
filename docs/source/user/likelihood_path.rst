@@ -104,12 +104,9 @@ explicitly. A flavor (``"cpu"``, ``"cuda11x"``, ``"cuda12x"``, ``"cuda13x"``, or
 ``_BACKEND_PREFIX = "gbgpu"``). The global fit passes its flavor
 (``cuda13x`` on the compute ranks); the warm-start referee and the monitor pass ``"cpu"``.
 
-* ``force_backend=None`` does not work for :class:`~gbgpu.gbgpu.GBGPU`,
-  :class:`~gbgpu.thirdbody.GBGPUThirdBody` and the
-  :class:`~gbgpu.gbsignalhetcomputations.GBSignalHetComputations` constructor: their
-  ``supported_backends`` return bare flavors, which resolve to the first registered backend
-  of that flavor (a ``gbt_*`` backend of gpubackendtools), and construction then fails
-  because that backend has no GB wraps (``sharedmem`` / ``GBComputationGroupWrap``).
+* ``force_backend=None`` takes the first backend that loads: a GPU if there is one, else the
+  CPU. It does not work for the
+  :class:`~gbgpu.gbsignalhetcomputations.GBSignalHetComputations` constructor.
 * The :class:`~gbgpu.gbsignalhetcomputations.GBSignalHetComputations` constructor is the
   CPU-only offline / validation path and works only with ``"cpu"`` (``"gbgpu_cpu"`` passes
   its guard, then fails in the ``lisatools`` frontends). The production

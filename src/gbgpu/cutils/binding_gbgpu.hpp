@@ -651,7 +651,7 @@ class GBComputationGroupWrap: public GBComputationGroup, public ReturnPointerBas
         array_type<double> d_h_add_im_out,
         array_type<double> add_remove_im_out);
 
-    // Chain-rule parameter gradients of gb_fd_get_ll / gb_fd_swap_ll.
+    // Chain-rule parameter gradient of gb_fd_get_ll.
     // param_eps[k] is the per-parameter central-FD step (length nparams);
     // pass eps_k <= 0 to freeze parameter k.
     void gb_fd_get_ll_grad(
@@ -661,16 +661,6 @@ class GBComputationGroupWrap: public GBComputationGroup, public ReturnPointerBas
         array_type<double> params_all,
         array_type<int> data_index_all, array_type<int> noise_index_all,
         array_type<double> param_eps,
-        int num_bin, int nparams, double T, double t_start, double t_ref,
-        int N_sparse, int nchannels, int tdi_type);
-
-    void gb_fd_swap_ll_grad(
-        array_type<double> grad_add_out, array_type<double> grad_remove_out,
-        OrbitsWrap* orbits_wrap, TDIConfigWrap *tdi_config_wrap,
-        FDDomainWrap *fd_wrap,
-        array_type<double> params_add_all, array_type<double> params_remove_all,
-        array_type<int> data_index_all, array_type<int> noise_index_all,
-        array_type<double> param_eps_add, array_type<double> param_eps_remove,
         int num_bin, int nparams, double T, double t_start, double t_ref,
         int N_sparse, int nchannels, int tdi_type);
 

@@ -62,16 +62,14 @@ drives it. The `GBGPU` object the recipe builds is a container on the WDM path;
 The user-facing write-up is `docs/source/user/likelihood_path.rst`.
 
 **API traps to remember.**
-- Pass `force_backend` explicitly. `None` is broken for `GBGPU`,
-  `GBGPUThirdBody` and the `GBSignalHetComputations` constructor: their
-  `supported_backends` return bare flavors, which resolve to a `gbt_*`
-  backend without the GB wraps.
+- `force_backend=None` is broken for the `GBSignalHetComputations`
+  constructor: its `supported_backends` returns bare flavors, which resolve to
+  a `gbt_*` backend without the GB wraps. Pass a flavor.
 - `GBGPU(...)` requires `orbits` (`None` raises `ValueError`).
 - The `GBSignalHetComputations` constructor is CPU only (`"cpu"`); CUDA goes
   through `for_band_engine`, which inherits the delegate's backend.
-- `GBGPU.get_chi_sqared`, `hessian_wdm`, `utils/config.py` and
-  `utils/citations.py` are broken / dead (TODO-tagged, excluded from the API
-  docs); `gbgpu.__all__` lists names that do not exist.
+- `hessian_wdm` raises on every backend (excluded from the API docs); it is kept for
+  the gradient move that is planned.
 - `examples/GBGPU_tutorial.ipynb` (copied into `docs/source/` by `conf.py`)
   still builds `GBGPU` without `orbits` and calls `information_matrix` with an
   outdated signature; `examples/fast_likelihood_tutorial.ipynb` still calls

@@ -24,3 +24,9 @@
 
    GBGPU_tutorial
    fast_likelihood_tutorial
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Contribute:
+
+   general/todos

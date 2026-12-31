@@ -29,7 +29,6 @@ class WaveformTest(unittest.TestCase):
         orbits = EqualArmlengthOrbits(use_gpu=gpu_available)
         orbits.configure(linear_interp_setup=True)
 
-        # TODO: improve this
         force_backend = "gpu" if gpu_available else "cpu"
         gb = GBGPU(orbits=orbits, force_backend=force_backend)
 

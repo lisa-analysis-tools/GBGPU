@@ -2,7 +2,6 @@
 # ==== BACKEND COMPILATION ====
 # =============================
 
-# TODO: how can we avoid moving source and header files in this directory ?
 #include_directories(BEFORE "include")
 #include_directories(BEFORE "src")
 
@@ -96,7 +95,7 @@ endif()
 
 # Adapter to let inplace editable install work: the compiled backend will be
 # placed into the source-tree in the 'src' directory:
-# TODO: is this needed ?
+# (whether it is still needed: see docs/source/general/todos.rst)
 if(SKBUILD_STATE STREQUAL "editable")
   set(BACKEND_BASE_OUTPUT_DIRECTORY "${gbgpu_BINARY_DIR}/src")
 else()
@@ -441,7 +440,6 @@ endif()
 #     VERBATIM)
 
 #   # Copy CUDA file into a C++
-#   # TODO: use cmake -E create_hardlink ?
 #   add_custom_command(
 #     OUTPUT "gbgpu_utils.cxx"
 #     COMMENT "Copy gbgpu_utils.cu to gbgpu_utils.cxx"

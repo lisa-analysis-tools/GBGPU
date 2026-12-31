@@ -67,7 +67,7 @@ class GBGPUParallelModule(ParallelModuleBase):
             force_backend = (self._BACKEND_PREFIX, force_backend)
         super().__init__(force_backend)
 
-    # TODO check: keep/remove/document -- no callers; no gbgpu_jax backend is registered
+    # For the JAX backend, which is not registered yet: see docs/source/general/todos.rst
     @staticmethod
     def GPU_RECOMMENDED_WITH_JAX() -> list[str]:
         """Same as GPU_RECOMMENDED() but with the JAX backend appended (bare flavors)."""

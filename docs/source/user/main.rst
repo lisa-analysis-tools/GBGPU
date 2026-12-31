@@ -19,4 +19,3 @@ The machinery shared by :class:`~gbgpu.gbgpu.GBGPU` and the derived waveforms of
 .. autoclass:: gbgpu.gbgpu.GBGPUBase
     :members:
     :show-inheritance:
-    :exclude-members: get_chi_sqared

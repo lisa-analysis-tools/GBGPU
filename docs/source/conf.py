@@ -22,12 +22,6 @@ copyright = "2021, Michael L. Katz"
 author = "Michael L. Katz"
 
 
-import pypandoc
-
-output = pypandoc.convert_file("../../README.md", "rst")
-with open("README.rst", "w") as fp:
-    fp.write(output)
-
 import sys, os
 
 sys.path.insert(0, os.path.abspath("../../"))
@@ -35,6 +29,7 @@ sys.path.insert(0, os.path.abspath("../../"))
 import shutil
 
 
+# The only copies in the repository are those in examples/.
 shutil.copy(
     "../../examples/GBGPU_tutorial.ipynb",
     "GBGPU_tutorial.ipynb",
