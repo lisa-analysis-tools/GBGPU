@@ -118,7 +118,7 @@ class GBGPUThirdBody(GBGPUBase):
 
         n2 = 2 * np.pi / (P2 * YRSID_SI)
 
-        T2 *= YRSID_SI
+        T2 = T2 * YRSID_SI
 
         # copy to GPU if needed
         A2 = self.xp.asarray(A2)
@@ -425,11 +425,13 @@ class GBGPUThirdBody(GBGPUBase):
         # return area from trapezoidal rule
         return dtt * (g1 + g3) / 2.0 * PI * 2 / C_SI
 
-    def get_aLOS(self, A2, varpi, e2, P2, T2, t, eps=1e-9):
+    def get_aLOS(self, A2, varpi, e2, P2, T2, t, eps=None):
         """Get line-of-sight acceleration.
 
-        Use central difference with LOS velocity to get
-        LOS acceleration: ``(v_LOS(t + eps) - v_LOS(t - eps)) / (2 eps)``.
+        The derivative of :meth:`get_vLOS`, ``A2 cos(phi2 + varpi) dphi2/dt``, with
+        ``dphi2/dt = n2 (1 + e2 cos(phi2))^2 / (1 - e2^2)^(3/2)`` from Kepler's second law.
+        With ``eps``, the central difference
+        ``(v_LOS(t + eps) - v_LOS(t - eps)) / (2 eps)`` instead.
 
         Args:
             A2 (xp.ndarray): ``(num_bin,)`` line-of-sight velocity amplitude [m/s].
@@ -441,12 +443,20 @@ class GBGPUThirdBody(GBGPUBase):
                 :meth:`get_vLOS` unchanged).
             t (xp.ndarray): Times [s], ``(num_bin, 3, N)`` (any 3D shape with ``num_bin``
                 leading).
-            eps (float, optional): Time step [s]. Default ``1e-9``.
+            eps (float, optional): Time step [s] of the central difference. It must be large
+                against the rounding of ``t`` and small against the outer orbit. Default
+                ``None``: the exact derivative.
 
         Returns:
             xp.ndarray: LOS acceleration [m/s^2], shape of ``t``.
         """
         n2 = 2 * np.pi / (P2 * YRSID_SI)
+        if eps is None:
+            phi2 = self.get_phi(t, T2, e2, n2)
+            A2, varpi, e2, n2 = (x[:, None, None] for x in (A2, varpi, e2, n2))
+            rate = n2 * (1.0 + e2 * np.cos(phi2)) ** 2 / (1.0 - e2 * e2) ** 1.5
+            return A2 * np.cos(phi2 + varpi) * rate
+
         # central differencing for derivative of velocity
         up = self.get_vLOS(t + eps, A2, varpi, e2, n2, T2)
         down = self.get_vLOS(t - eps, A2, varpi, e2, n2, T2)
@@ -474,10 +484,10 @@ class GBGPUThirdBody(GBGPUBase):
             e2 (float or np.ndarray): ``(num_bin,)`` eccentricity of the outer orbit.
             P2 (float or np.ndarray): ``(num_bin,)`` outer-orbit period [yr] (converted to
                 ``n2 = 2 pi / (P2 * YRSID_SI)``).
-            T2 (float or np.ndarray): ``(num_bin,)`` time of pericenter passage, passed on
-                unconverted.
-            t (np.ndarray or list, optional): Time values for derivative calculation.
-                Shape is ``(num_bin, anything, 3)``: the last axis is
+            T2 (float or np.ndarray): ``(num_bin,)`` time of pericenter passage [yr], as for
+                :meth:`run_wave`.
+            t (xp.ndarray or list, optional): Time values for derivative calculation [s], from the
+                start of the observation. Shape is ``(num_bin, anything, 3)``: the last axis is
                 ``[t_deriv - eps, t_deriv, t_deriv + eps]`` and the derivatives are taken at
                 index 1. Default is ``None``: ``[-eps, 0.0, eps]`` for every binary
                 (``(num_bin, 1, 3)``).
@@ -486,47 +496,37 @@ class GBGPUThirdBody(GBGPUBase):
 
         Returns:
             tuple: ``(f, fdot_new, fddot_new)``, each ``(num_bin, anything)``: the
-            frequency, first and second derivative at ``t_deriv``.
+            frequency, first and second derivative at ``t_deriv``, as backend arrays.
 
         Raises:
-            ValueError: If ``t`` is not ``None``, a list or an ``np.ndarray``.
+            ValueError: If ``t`` is not ``None``, a list or an array.
             AssertionError: If ``t`` is not 3D with a last axis of 3 and ``num_bin`` rows.
-
-        Warning:
-            As written it calls ``get_vLOS(A2, varpi, e2, n2, T2, t)`` while the signature
-            is ``get_vLOS(t, A2, varpi, e2, n2, T2)``, so the result is wrong (or the call
-            fails on shapes). The second derivative also divides by ``(2 eps)**2`` instead
-            of ``eps**2``.
         """
-        A2 = np.atleast_1d(A2).copy()
-        varpi = np.atleast_1d(varpi).copy()
-        e2 = np.atleast_1d(e2).copy()
-        P2 = np.atleast_1d(P2).copy()
-        n2 = 2 * np.pi / (P2 * YRSID_SI)
-        T2 = np.atleast_1d(T2).copy()
-        f0 = np.atleast_1d(f0).copy()
-        fdot = np.atleast_1d(fdot).copy()
-        fddot = np.atleast_1d(fddot).copy()
+        third = self.prepare_additional_args(A2, varpi, e2, P2, T2)
+        num_bin = len(third[0])
+        f0, fdot, fddot = (
+            self.xp.atleast_1d(self.xp.asarray(x))[:, None, None] for x in (f0, fdot, fddot)
+        )
 
-        if t is not None and not isinstance(t, list) and not isinstance(t, np.ndarray):
-            raise ValueError("t must be 1d list or 1d np.ndarray")
+        if t is not None and not isinstance(t, (list, np.ndarray, self.xp.ndarray)):
+            raise ValueError("t must be a list or an array of shape (num_bin, anything, 3)")
 
         elif t is None:
-            t = np.tile(np.array([-eps, 0.0, eps]), (len(A2), 1, 1))
+            t = self.xp.tile(self.xp.array([-eps, 0.0, eps]), (num_bin, 1, 1))
 
         else:
-            t = np.asarray(t)
+            t = self.xp.asarray(t)
 
         assert t.ndim == 3
         assert t.shape[-1] == 3
-        assert t.shape[0] == len(A2)
+        assert t.shape[0] == num_bin
 
         f_temp = f0 + fdot * t + 0.5 * fddot * t * t
-        f_temp *= 1.0 + self.get_vLOS(A2, varpi, e2, n2, T2, t) / C_SI
+        f_temp *= 1.0 + self.get_vLOS(t, *third) / C_SI
 
         fdot_new = (f_temp[:, :, 2] - f_temp[:, :, 0]) / (2 * eps)
 
-        fddot_new = (f_temp[:, :, 2] - 2 * f_temp[:, :, 1] + f_temp[:, :, 0]) / (2 * eps) ** 2
+        fddot_new = (f_temp[:, :, 2] - 2 * f_temp[:, :, 1] + f_temp[:, :, 0]) / eps**2
 
         return (f_temp[:, :, 1], fdot_new, fddot_new)
 
