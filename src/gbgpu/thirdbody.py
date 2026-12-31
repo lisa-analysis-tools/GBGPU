@@ -231,7 +231,7 @@ class GBGPUThirdBody(GBGPUBase):
         :meth:`gbgpu.gbgpu.GBGPUBase._construct_slow_part` for where the phasing enters.
 
         Args:
-            arg_phasing (xp.ndarray): Phasing of the base FastGB waveform,
+            arg_phasing (xp.ndarray): Phase of the signal at each spacecraft without the third body,
                 ``(num_bin, 3, N)`` [rad]; modified in place.
             f0, fdot, fddot (xp.ndarray): ``(num_bin,)`` frequency parameters [Hz, Hz/s,
                 Hz/s^2].
@@ -240,7 +240,7 @@ class GBGPUThirdBody(GBGPUBase):
                 :meth:`prepare_additional_args` (m/s, rad, -, rad/s, s).
 
         Returns:
-            xp.ndarray: The updated ``arg_phasing``.
+            xp.ndarray: The phase with the third body.
         """
         # prepare inputs to parabolic integration
         input_tuple = (

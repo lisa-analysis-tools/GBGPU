@@ -71,6 +71,9 @@ F-statistics, and many data sets and noise curves in one call.
 
 ### For users of a development version
 
+- The phase of a third body in `GBGPUThirdBody`, and any phase that your own class adds in
+  `add_to_phasing`, had the wrong sign. Only the development version had this error. The published 1.2.4,
+  where the hook was `add_to_argS`, is right.
 - `GBFDComputations.get_swap_ll_grad_fd` and `GBGPU.get_chi_sqared` are gone. The second never worked.
 - `GBGPU(orbits=...)` works without `force_backend` again.
 
