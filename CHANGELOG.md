@@ -53,6 +53,8 @@ F-statistics, and many data sets and noise curves in one call.
   documentation explains the two. (`coen-rondeel`, #32)
 - The tutorial `examples/fast_likelihood_tutorial.ipynb`.
 - Backends for CUDA 13.
+- Wheels for the CPU on Linux (x86-64 and arm64) and macOS (arm64), and the plug-ins `gbgpu-cuda12x` and
+  `gbgpu-cuda13x` for Linux. Both have the same methods.
 
 ### Changed
 
