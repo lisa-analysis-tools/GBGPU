@@ -44,10 +44,7 @@ endif()
 
 message(STATUS "LISATOOLS_CUTILS location is ${LISATOOLS_CUTILS}.")
 
-# Phase 3L.7g (2026-06-04): cgbgpu now includes GBT's Interpolate.cu
-# (fit_cubic_spline_thomas + friends) because the GB chunked-het
-# pipeline relies on it. Pull in GBT's cmake_functions.cmake so we can
-# call get_lapacke() the same way lisa-on-gpu + GBT itself do.
+# The compiler options (apply_*_backend_common_options) are those of GBT.
 set(GBT_CMAKE_TOOLS "${GBT_CUTILS}/cmake_functions.cmake")
 if(NOT EXISTS "${GBT_CMAKE_TOOLS}")
   message(FATAL_ERROR
@@ -55,25 +52,6 @@ if(NOT EXISTS "${GBT_CMAKE_TOOLS}")
     "GBT_CUTILS detection failed.")
 endif()
 include(${GBT_CMAKE_TOOLS})
-# GBT's get_lapacke() reads GBT_LAPACKE_DETECT_WITH + GBT_LAPACKE_FETCH.
-# Both must be defined or the `if (NOT ${VAR} ...)` test inside the helper
-# fails to parse. Default both to AUTO so we pick up a system LAPACKE if
-# present, falling back to the CPM-fetched copy otherwise -- same defaults
-# lisa-on-gpu uses in its root CMakeLists.
-if(NOT DEFINED GBT_LAPACKE_DETECT_WITH)
-  set(GBT_LAPACKE_DETECT_WITH "AUTO")
-endif()
-if(NOT DEFINED GBT_LAPACKE_FETCH)
-  set(GBT_LAPACKE_FETCH "AUTO")
-endif()
-if(NOT DEFINED GBT_LAPACKE_EXTRA_LIBS)
-  set(GBT_LAPACKE_EXTRA_LIBS "")
-endif()
-# Only the CPU build uses LAPACK: on a GPU, Interpolate.cu calls cuSPARSE.
-if(GBGPU_WITH_CPU)
-  enable_language(Fortran)
-  get_lapacke()
-endif()
 
 # Adapter to let inplace editable install work: the compiled backend will be
 # placed into the source-tree in the 'src' directory:
@@ -226,7 +204,7 @@ if(GBGPU_WITH_CPU)
     VERBATIM)
 
   # Phase 3L.7g (2026-06-04): gb_tdi_on_the_fly.cu uses
-  # fit_cubic_spline_thomas() (GBT's LAPACKE tridiagonal cubic-spline
+  # fit_cubic_spline_thomas() (GBT's tridiagonal cubic-spline
   # solver) for orbit-spline + signal-spline construction in the
   # chunked-het pipeline. Compile GBT's Interpolate.cu into cgbgpu so the
   # symbol is resolved without depending on lisa-on-gpu's tdionthefly
@@ -273,10 +251,9 @@ if(GBGPU_WITH_CPU)
   target_include_directories(gbgpu_cpu_cgbgpu PRIVATE
     "${LISATOOLS_CUTILS}"        # ReturnPointerBase + lisatools_header_abi.hpp + LAT Detector.hpp
     "${GBT_CUTILS}"              # gbt_global.h, pybind11_cuda_array_interface.hpp
-    "${GBT_LAPACKE_INCLUDE_DIR}" # lapacke.h (for Interpolate.cu's tridiagonal solver)
   )
-  target_link_libraries(gbgpu_cpu_cgbgpu PRIVATE
-    ${GBT_LAPACKE_LIBS} ${GBT_LAPACKE_EXTRA_LIBS})
+  # Of Interpolate.cu, only the Thomas solver is used, which needs no LAPACK
+  target_compile_definitions(gbgpu_cpu_cgbgpu PRIVATE GBT_WITHOUT_LAPACK)
   # NB: cuda_complex.hpp deliberately omitted -- pulled transitively via
   # ${GBT_CUTILS}/gbt_global.h (GPUBackendTools owns the canonical copy).
   target_sources(gbgpu_cpu_cgbgpu PUBLIC FILE_SET HEADERS FILES

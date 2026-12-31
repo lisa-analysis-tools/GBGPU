@@ -134,8 +134,8 @@ its native symbols via `self.backend.GBTDIonTheFlyWrap` /
   (`GBGPUComputationWrap{CPU,GPU}` — hosts the `gbgpu_utils` methods), `GBTDIonTheFlyWrap{CPU,GPU}` +
   `GBComputationGroupWrap{CPU,GPU}` (new stack), **and** copy-compiled LAT
   sources (`Detector.cu`, `lat_tdi_on_the_fly.cu`) plus GBT's `Interpolate.cu`
-  (for the LAPACKE cubic-spline solver used in orbit/signal splines) so the
-  virtual-class typeinfo and LAPACKE-dependent symbols live in GBGPU's own
+  (for the cubic-spline solver used in orbit/signal splines; without LAPACK) so the
+  virtual-class typeinfo and the solver live in GBGPU's own
   `.so` — see `cutils/CMakeLists.txt`.
 - CPU/GPU class-name aliasing follows the LISA Analysis Tools–wide rule: `GBTDIonTheFly` →
   `GBTDIonTheFlyGPU`/`CPU`, `GBComputationGroup` →
@@ -171,7 +171,7 @@ its native symbols via `self.backend.GBTDIonTheFlyWrap` /
 
 **Imports (GBGPU → others):**
 - `gpubackendtools` — `ParallelModuleBase`, `Globals`, `Backend`,
-  `Cpu/Cuda{11,12,13}xBackend`, exceptions; GBT's `Interpolate.cu`/LAPACKE
+  `Cpu/Cuda{11,12,13}xBackend`, exceptions; GBT's `Interpolate.cu`
   cubic-spline solver and `cuda_complex.hpp`/`gbt_global.h` (via
   `${GBT_CUTILS}` at CMake configure time — GBGPU's own copy of
   `cuda_complex.hpp` was deleted in the Phase 3.dedup pass).
@@ -277,7 +277,7 @@ its native symbols via `self.backend.GBTDIonTheFlyWrap` /
 | GB in-model proposal information matrix (lookup Gram / sig-het second differences / chunked swap Gram) | `GBSignalHetComputations.information_matrix` (route choice, `SIGHET_INFOMAT_ENGINE` / `SIGHET_INFOMAT`) → `GBLookupComputations.information_matrix`; caller: LAT `gbspecialstretch._compute_proposal_cholesky` / `_CholCache` (`GB_CHOL_CACHE`) via `gbbands._RoutedBandEngine.route_information_matrix` |
 | Global-fit GB special-move likelihood engine | `src/gbgpu/gb_likelihood.py` (`make_band_likelihood_engine`, `FDBandLikelihoodEngine`, `WDMBandLikelihoodEngine`) |
 | nanobind module registration / new native method exposure | `src/gbgpu/cutils/binding_gbgpu.{hpp,cxx}` |
-| CMake build wiring (LAT/GBT source copy-in, LAPACKE) | `src/gbgpu/cutils/CMakeLists.txt` |
+| CMake build wiring (LAT/GBT source copy-in) | `src/gbgpu/cutils/CMakeLists.txt` |
 | Backend composition (which native symbols a backend carries) | `src/gbgpu/cutils/__init__.py` |
 | Backend registration / `gbgpu.get_backend` | `src/gbgpu/__init__.py` |
 | JAX mirror of chunked-het kernels | `src/gbgpu/jax/wdm/{kernels,heterodyne_kernels}.py` |
