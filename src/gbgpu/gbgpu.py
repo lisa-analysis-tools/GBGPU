@@ -69,6 +69,9 @@ FEWEST_POINTS, MOST_POINTS = 32, 65536
 #: No spacecraft position or light travel time is read more than this before the time of the data [s].
 LONGEST_DELAY = 100.0
 
+#: Most times in one call of the response: its work space on a GPU is the shared memory of a block.
+MOST_AT_ONCE = 2048
+
 
 def num_slow_points(f0, fdot, fddot, T):
     """How many times are needed to describe the slow function of a signal.
@@ -396,27 +399,32 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         settings = dict(tdi_config=self._tdi_config(tdi2), orbits=self.orbits, tdi_chan="XYZ",
                         force_backend=self._flavor)
+
+        def without_carrier(out, times):
+            phase = out.tdi_phase + out.phase_ref[:, None, :] - 2 * np.pi / T * carrier[:, None, None] * times
+            return 0.5 * out.tdi_amp * xp.exp(1j * phase)
+
         phi0 = phi0 if not self.flip_ref_phase else -phi0
         if type(self).add_to_phasing is GBGPUBase.add_to_phasing:
-            response = GBTDIonTheFly(self.t0_abs + times, T, self.t0_abs, points / T, num_bin, **settings)
-            out = response(amp, f0, fdot, fddot, -phi0, iota, psi, lam, beta)
-        else:
-            # amplitude and phase as splines, from a light travel time to the Sun before the start on
-            step = T / (4 * points)
-            before = int(np.ceil((AU_SI / C_SI * 1.1 + 2 * LONGEST_DELAY) / step)) + 1
-            t = step * xp.arange(-before, 4 * points + before + 1)
-            t_all = xp.repeat(t[None, None, :], num_bin, axis=0)
-            f0_, fdot_, fddot_ = f0[:, None, None], fdot[:, None, None], fddot[:, None, None]
-            phase = phi0[:, None, None] + 2 * np.pi * t_all * (f0_ + t_all * (fdot_ / 2 + t_all * fddot_ / 6))
-            phase = self.add_to_phasing(phase, f0, fdot, fddot, t_all, *add_args)
-            amps = amp[:, None] * (1.0 + 2.0 / 3.0 * (fdot / f0)[:, None] * t)
-            response = TDTDIonTheFly(
-                self.t0_abs + times, amps, phase[:, 0], points / T, num_bin, t_input=self.t0_abs + t, **settings
-            )
-            out = response(iota, psi, lam, beta)
+            slow = []
+            for part in xp.array_split(times, -(-len(times) // MOST_AT_ONCE)):
+                response = GBTDIonTheFly(self.t0_abs + part, T, self.t0_abs, points / T, num_bin, **settings)
+                slow.append(without_carrier(response(amp, f0, fdot, fddot, -phi0, iota, psi, lam, beta), part))
+            return xp.concatenate(slow, axis=-1)
 
-        phase = out.tdi_phase + out.phase_ref[:, None, :] - 2 * np.pi / T * carrier[:, None, None] * times
-        return 0.5 * out.tdi_amp * xp.exp(1j * phase)
+        # amplitude and phase as splines, from a light travel time to the Sun before the start on
+        step = T / (4 * points)
+        before = int(np.ceil((AU_SI / C_SI * 1.1 + 2 * LONGEST_DELAY) / step)) + 1
+        t = step * xp.arange(-before, 4 * points + before + 1)
+        t_all = xp.repeat(t[None, None, :], num_bin, axis=0)
+        f0_, fdot_, fddot_ = f0[:, None, None], fdot[:, None, None], fddot[:, None, None]
+        phase = phi0[:, None, None] + 2 * np.pi * t_all * (f0_ + t_all * (fdot_ / 2 + t_all * fddot_ / 6))
+        phase = self.add_to_phasing(phase, f0, fdot, fddot, t_all, *add_args)
+        amps = amp[:, None] * (1.0 + 2.0 / 3.0 * (fdot / f0)[:, None] * t)
+        response = TDTDIonTheFly(
+            self.t0_abs + times, amps, phase[:, 0], points / T, num_bin, t_input=self.t0_abs + t, **settings
+        )
+        return without_carrier(response(iota, psi, lam, beta), times)
 
     def _points_at_once(self):
         """Times of all sources together in one call of the response (memory: about 150 bytes each)."""
