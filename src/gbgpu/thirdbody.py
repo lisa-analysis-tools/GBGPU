@@ -1,9 +1,9 @@
-"""FastGB waveforms of a galactic binary with a third body on a long outer orbit.
+"""Waveforms of a galactic binary with a third body on a long outer orbit.
 
 :class:`GBGPUThirdBody` extends :class:`gbgpu.gbgpu.GBGPUBase` with the line-of-sight
 motion of the inner binary around the centre of mass of a hierarchical triple (Robson et al.
-2018, arXiv:1806.00500): the outer orbit Doppler-shifts the instantaneous frequency
-(``shift_frequency``) and adds the integrated phase (``add_to_phasing``). Five extra
+2018, arXiv:1806.00500): the outer orbit shifts the frequency, which adds a phase to the signal
+(``add_to_phasing``). Five extra
 per-binary parameters follow the nine GB ones in :meth:`GBGPUThirdBody.run_wave`:
 ``A2`` [m/s], ``varpi`` [rad], ``e2``, ``P2`` [yr], ``T2`` [yr].
 :func:`third_body_factors` and :func:`get_T2` convert physical triple parameters to them.
@@ -24,7 +24,7 @@ Example:
         base = [2e-23, 2e-3, 7.5e-18, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5]
         third = [400.0, 0.0, 0.3, 1.2, 0.6]  # A2, varpi, e2, P2 [yr], T2 [yr]
         params = np.tile(base + third, (10, 1))
-        gb.run_wave(*params.T, T=1.0 * YRSID_SI, dt=10.0, oversample=2)
+        gb.run_wave(*params.T, T=1.0 * YRSID_SI, dt=10.0)
 """
 
 from multiprocessing.sharedctypes import Value
@@ -53,13 +53,12 @@ class GBGPUThirdBody(GBGPUBase):
 
     The third-body components are originally
     by Travis Robson for the paper `arXiv:1806.00500 <https://arxiv.org/pdf/1806.00500.pdf>`_.
-    The four :class:`gbgpu.gbgpu.GBGPUBase` hooks implement it: the extra
+    The three hooks of :class:`gbgpu.gbgpu.GBGPUBase` implement it: the extra
     :meth:`run_wave` arguments are ``(A2, varpi, e2, P2, T2)``
     (:meth:`prepare_additional_args`), ``N`` is doubled until the outer orbit is resolved
-    (:meth:`special_get_N`), the frequency at each spacecraft is Doppler-shifted by the
-    line-of-sight velocity (:meth:`shift_frequency`) and the phase gains its time integral
-    (:meth:`add_to_phasing`). Only the Python path of :meth:`run_wave` includes the third
-    body; the shared-memory likelihood kernels do not take the extra parameters.
+    (:meth:`special_get_N`), and the phase gains the integral of the frequency shift
+    (:meth:`add_to_phasing`). :meth:`run_wave`, :meth:`inject_signal` and :meth:`information_matrix`
+    include the third body; the likelihood methods take the nine parameters of a binary alone.
 
     Args:
         orbits: :class:`~lisatools.detector.Orbits` instance (required), as for
@@ -143,7 +142,7 @@ class GBGPUThirdBody(GBGPUBase):
         T2,
         oversample=1,
     ):
-        """Slow-part sample count per binary, doubled until the outer orbit is resolved.
+        """Number of points per binary, doubled until the outer orbit is resolved.
 
         Starts from :func:`gbgpu.utils.utility.get_N` (which already includes
         ``oversample``) and doubles ``N`` for every binary whose sampling rate
@@ -203,56 +202,31 @@ class GBGPUThirdBody(GBGPUBase):
         N_out = N.astype(int)
         return N_out
 
-    def shift_frequency(self, fi, xi, A2, varpi, e2, n2, T2):
-        """Doppler-shift the instantaneous frequency: ``fi * (1 + v_LOS(xi) / c)``.
+    def add_to_phasing(self, phase, f0, fdot, fddot, t, A2, varpi, e2, n2, T2):
+        """Add the phase that the motion around the third body gives to the signal.
+
+        The phase is the integral of ``2 pi f_GW(t) v_LOS(t) / c`` from the start of the observation
+        on (trapezoid rule, :meth:`parab_step_ET` for each step), so the third body changes neither
+        ``phi0`` nor the meaning of ``f0``.
 
         Args:
-            fi (xp.ndarray): Instantaneous GW frequencies [Hz] at each spacecraft before the
-                third-body effect, ``(num_bin, 3, N)``; modified in place.
-            xi (xp.ndarray): Delayed times at each spacecraft [s], ``(num_bin, 3, N)``.
-            A2 (xp.ndarray): ``(num_bin,)`` line-of-sight velocity amplitude [m/s].
-            varpi (xp.ndarray): ``(num_bin,)`` velocity phase offset [rad].
-            e2 (xp.ndarray): ``(num_bin,)`` outer-orbit eccentricity.
-            n2 (xp.ndarray): ``(num_bin,)`` outer-orbit angular frequency [rad/s].
-            T2 (xp.ndarray): ``(num_bin,)`` time of pericenter passage [s].
-
-        Returns:
-            xp.ndarray: The shifted ``fi``.
-        """
-        fi *= 1 + self.get_vLOS(xi, A2, varpi, e2, n2, T2) / C_SI
-        return fi
-
-    def add_to_phasing(self, arg_phasing, f0, fdot, fddot, xi, A2, varpi, e2, n2, T2):
-        """Add the third-body phase to the link-response phasing.
-
-        The phase is the running trapezoid-rule integral over the delayed times ``xi`` of
-        ``2 pi f_GW(t) v_LOS(t) / c`` (:meth:`parab_step_ET` per step, cumulated along the
-        time axis, zero at the first sample). See
-        :meth:`gbgpu.gbgpu.GBGPUBase._construct_slow_part` for where the phasing enters.
-
-        Args:
-            arg_phasing (xp.ndarray): Phase of the signal at each spacecraft without the third body,
-                ``(num_bin, 3, N)`` [rad]; modified in place.
+            phase (xp.ndarray): Phase of the signal without the third body,
+                ``(num_bin, 1, number of times)`` [rad].
             f0, fdot, fddot (xp.ndarray): ``(num_bin,)`` frequency parameters [Hz, Hz/s,
                 Hz/s^2].
-            xi (xp.ndarray): Delayed times at each spacecraft [s], ``(num_bin, 3, N)``.
+            t (xp.ndarray): Times from the start of the observation [s], shape of ``phase``. 0 is
+                one of them.
             A2, varpi, e2, n2, T2 (xp.ndarray): ``(num_bin,)`` outputs of
                 :meth:`prepare_additional_args` (m/s, rad, -, rad/s, s).
 
         Returns:
             xp.ndarray: The phase with the third body.
         """
-        # prepare inputs to parabolic integration
-        input_tuple = (
-            (f0, fdot, fddot) + (A2, varpi, e2, n2, T2) + (xi[:, :, 1:], xi[:, :, :-1])
-        )
-        third_body_term = self.xp.zeros_like(xi)
-        third_body_term[:, :, 1:] = self.xp.cumsum(
-            self.parab_step_ET(*input_tuple), axis=-1
-        )
-
-        arg_phasing += third_body_term
-        return arg_phasing
+        steps = self.parab_step_ET(f0, fdot, fddot, A2, varpi, e2, n2, T2, t[:, :, 1:], t[:, :, :-1])
+        extra = self.xp.zeros_like(t)
+        extra[:, :, 1:] = self.xp.cumsum(steps, axis=-1)
+        start = int(self.xp.argmin(self.xp.abs(t[0, 0])))
+        return phase + extra - extra[:, :, start : start + 1]
 
     def get_u(self, l, e):
         """Invert Kepler's Equation to get eccentric anomaly.

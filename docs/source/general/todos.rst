@@ -10,49 +10,12 @@ remove both. Last reviewed: 30 December 2026.
 Physics and accuracy
 --------------------
 
-**The amplitude does not evolve with the frequency.**
-The waveform changes its phase with ``fdot`` and ``fddot``, and keeps one amplitude for the whole
-observation (``_construct_slow_part`` in ``gbgpu.py``, and the kernels in ``SharedMemoryGBGPU.cu``).
-*To settle it:* estimate the change, 2/3 of the relative change of the frequency, for the binaries that
-chirp fastest, and compare it with the statistical error. *Open since December 2022.*
-
-**Steps of a derivative that leave the frequency band.**
-``GBGPU.information_matrix`` steps every parameter by up to two times ``eps``. Nothing checks that the
-stepped waveform is still inside the noise curve that was given (``gbgpu.py``).
-*To settle it:* raise an error, or take a one-sided difference at the edge. *Open since April 2026.*
-
 **Does the signal heterodyne need more nodes for loud sources?**
 The number of nodes depends on the length of the observation only
 (``GBSignalHetComputations._resolve_v3_nodes`` in ``gbsignalhetcomputations.py``). The error of the
 log-likelihood grows with the square of the SNR, and the sweep that gave the numbers had one SNR.
 *To settle it:* repeat the sweep for several SNRs, then add the SNR to the table if it matters.
 *Open since August 2026.*
-
-**What did "TODO: G" mean?**
-This comment stood above four calls of ``get_N`` in ``gbgpu.py``, already without its end in October 2022.
-It is gone from the code.
-*To settle it:* the maintainer remembers, or the entry goes. *Open since October 2022.*
-
-The older frequency-domain kernels
-----------------------------------
-
-**One start frequency for all GPUs.**
-``get_ll``, ``get_fstat_ll``, ``generate_global_template`` and ``swap_likelihood_difference`` split their work
-over several GPUs, and each GPU can hold another number of data sets. An array ``start_freq_ind`` goes to
-all of them unchanged, so it works only if every GPU holds as many data sets as the array has entries
-(``gbgpu.py``).
-*To settle it:* split the array like the data, or refuse it with several GPUs. *Open since May 2025.*
-
-**Copies of the data in memory.**
-The same methods flatten the data and the noise, which copies them at every call, and
-``get_fstat_ll`` uses complex arrays for two results that are real (``gbgpu.py``).
-*To settle it:* measure the memory with data of the size of a global fit. *Open since May 2025.*
-
-**Kernels that nothing calls.**
-``SharedMemoryChiSquaredComp_wrap`` has no caller in Python since ``get_chi_sqared``, which never worked,
-is gone.
-*To settle it:* remove it when the submission clustering of the other development line no longer uses
-these kernels. *Open since December 2026.*
 
 GPU
 ---

@@ -1,4 +1,4 @@
-Fast GB Waveforms and Likelihoods
+GB Waveforms and Likelihoods
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. automodule:: gbgpu.gbgpu

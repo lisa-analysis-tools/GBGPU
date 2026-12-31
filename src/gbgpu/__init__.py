@@ -3,9 +3,8 @@
 The GB-physics package of LISA Analysis Tools, built on ``lisatools`` (orbits, TDI, domains,
 the chunked-heterodyne base) and ``gpubackendtools`` (backend machinery). Main entry points:
 
-* :class:`gbgpu.gbgpu.GBGPU`: FastGB frequency-domain waveforms
-  (:meth:`~gbgpu.gbgpu.GBGPUBase.run_wave`) and the legacy FD likelihood / global-template
-  kernels;
+* :class:`gbgpu.gbgpu.GBGPU`: frequency-domain waveforms
+  (:meth:`~gbgpu.gbgpu.GBGPUBase.run_wave`), and FD likelihoods and global templates with them;
   :class:`gbgpu.thirdbody.GBGPUThirdBody` adds a third body.
 * :class:`gbgpu.gbcomps.GBWDMComputations`: the WDM-domain chunked-heterodyne GB likelihood
   of the global fit; :class:`gbgpu.gbcomps.GBFDComputations` its FD analog.
