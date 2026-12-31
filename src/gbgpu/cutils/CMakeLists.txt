@@ -69,7 +69,12 @@ if(NOT DEFINED GBT_LAPACKE_EXTRA_LIBS)
   set(GBT_LAPACKE_EXTRA_LIBS "")
 endif()
 if(GBGPU_WITH_CPU OR GBGPU_WITH_GPU)
-  enable_language(Fortran)
+  # Fortran is only needed when LAPACK is compiled here, because it is not installed
+  include(CheckLanguage)
+  check_language(Fortran)
+  if(CMAKE_Fortran_COMPILER)
+    enable_language(Fortran)
+  endif()
   get_lapacke()
 endif()
 
