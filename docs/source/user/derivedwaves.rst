@@ -1,35 +1,42 @@
 Extending GBGPU Waveforms
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-:class:`gbgpu.gbgpu.GBGPUBase` (documented in :doc:`main`) holds the FastGB machinery. A
-derived class adds astrophysics through four methods that
-:meth:`~gbgpu.gbgpu.GBGPUBase.run_wave` calls by name. :class:`~gbgpu.gbgpu.GBGPUBase`
-does not declare them (it has no abstract methods), so a derived class must define all four:
+:class:`gbgpu.gbgpu.GBGPUBase` (documented in :doc:`main`) makes the waveform. A derived class adds an
+effect that changes the phase of the signal, with up to three methods that
+:meth:`~gbgpu.gbgpu.GBGPUBase.run_wave` calls. Each has a default, which does nothing:
 
 * ``prepare_additional_args(*args)``: converts the extra per-binary parameters given to
   ``run_wave`` after the nine GB ones and returns them as a tuple (``add_args``);
 * ``special_get_N(amp, f0, T, *args, oversample=1)``: points per waveform when ``run_wave``
-  gets no ``N``;
-* ``shift_frequency(fi, xi, *add_args)``: the instantaneous frequency at each spacecraft;
-* ``add_to_phasing(arg_phasing, f0, fdot, fddot, xi, *add_args)``: an extra phase of the
-  signal, added to ``arg_phasing``.
+  gets no ``N``. The extra phase must not change much between two of these points;
+* ``add_to_phasing(phase, f0, fdot, fddot, t, *add_args)``: returns the phase of the signal with the
+  extra phase. ``phase`` and ``t`` have the shape ``(num_bin, 1, number of times)``; ``t`` is the
+  time from the start of the observation, at the Sun.
 
-:class:`gbgpu.gbgpu.GBGPU` implements them as identities (circular binaries) and is the
-template to copy. Only the Python path of ``run_wave`` applies the hooks' physics:
-``run_wave`` calls ``prepare_additional_args`` and ``special_get_N`` on both of its paths,
-but ``shift_frequency`` and ``add_to_phasing`` run only on the Python path, and the
-shared-memory kernels (the likelihoods, ``generate_global_template`` and
-``use_c_implementation=True``) take the nine base parameters only. The waveform models that
+.. code-block:: python
+
+    class Wobble(GBGPUBase):
+        """A binary whose phase swings by ``depth`` radians with a period of ``days``."""
+
+        def prepare_additional_args(self, depth, days):
+            return self.xp.atleast_1d(depth), 2 * np.pi / (86400.0 * self.xp.atleast_1d(days))
+
+        def add_to_phasing(self, phase, f0, fdot, fddot, t, depth, omega):
+            return phase + depth[:, None, None] * self.xp.sin(omega[:, None, None] * t)
+
+The response takes the frequency from the phase, so there is no hook for the frequency (until version 1.2:
+``shift_frequency``). ``run_wave``, ``inject_signal`` and ``information_matrix`` take the extra parameters.
+The likelihood methods and ``generate_global_template`` take the nine base parameters only. The waveform models that
 already extend the base are described below.
 
 Third-body inclusion
 --------------------
 
 :class:`gbgpu.thirdbody.GBGPUThirdBody` adds a third body on a long outer orbit around the
-inner binary: the outer orbit Doppler-shifts the frequency and adds the integrated phase.
+inner binary: the velocity along the line of sight shifts the frequency, and that adds to the phase.
 This waveform was first built in
 `arXiv:1806.00500 <https://arxiv.org/abs/1806.00500>`_ (Robson et al. 2018). Please cite
-it, as well as the FastGB and GBGPU references (the ``citation`` property), if you use
+it, as well as the other references (the ``citation`` property), if you use
 this waveform.
 
 .. automodule:: gbgpu.thirdbody

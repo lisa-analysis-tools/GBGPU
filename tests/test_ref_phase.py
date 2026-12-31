@@ -30,12 +30,14 @@ class RefPhaseTest(unittest.TestCase):
 
     def test_phase_sign(self):
         h0 = self.wave(self.plain, row(phi0=0.0))
-        np.testing.assert_allclose(self.wave(self.plain, row(phi0=0.7)), h0 * np.exp(0.7j))
-        np.testing.assert_allclose(self.wave(self.flipped, row(phi0=0.7)), h0 * np.exp(-0.7j))
+        tolerance = dict(rtol=0, atol=1e-6 * np.abs(h0).max())
+        np.testing.assert_allclose(self.wave(self.plain, row(phi0=0.7)), h0 * np.exp(0.7j), **tolerance)
+        np.testing.assert_allclose(self.wave(self.flipped, row(phi0=0.7)), h0 * np.exp(-0.7j), **tolerance)
 
     def test_face_on_combination(self):
         a, b = row(phi0=0.7, iota=0.0), row(phi0=0.7 + 0.4, iota=0.0, psi=0.3 - 0.2)
-        np.testing.assert_allclose(self.wave(self.plain, a), self.wave(self.plain, b))
+        one = self.wave(self.plain, a)
+        np.testing.assert_allclose(one, self.wave(self.plain, b), rtol=0, atol=1e-6 * np.abs(one).max())
         self.assertGreater(
             np.abs(self.wave(self.flipped, a) - self.wave(self.flipped, b)).max(),
             0.1 * np.abs(self.wave(self.flipped, a)).max(),
@@ -43,7 +45,10 @@ class RefPhaseTest(unittest.TestCase):
 
     def test_caller_array_is_not_changed(self):
         params = row()
-        np.testing.assert_array_equal(self.flipped._with_ref_phase(params)[:, 4], -params[:, 4])
+        self.wave(self.flipped, params)
+        self.flipped.d_d = 0.0
+        n = int(YRSID_SI / 10.0) // 2 + 1
+        self.flipped.get_ll(params, np.zeros((2, n), dtype=complex), np.ones((2, n)), **KW)
         np.testing.assert_array_equal(params, row())
 
     def test_information_matrix(self):

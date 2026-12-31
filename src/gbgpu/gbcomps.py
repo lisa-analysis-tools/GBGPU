@@ -200,7 +200,7 @@ class GBFDComputations(FastLISAResponseParallelModule):
     targets, a ``DomainBase`` signal or a raw array) are passed to each compute method at
     call time. Used by FD-basis global fits (the GB move's FD prototype), the synthetic GB
     injections (``lisatools.globalfit.stock.erebor.injections``) and the monitor rank's
-    residual page (CPU). The kernels do not need the legacy shared-memory build.
+    residual page (CPU).
 
     Args:
         fd_settings (FDSettings): :class:`lisatools.domains.FDSettings` describing the

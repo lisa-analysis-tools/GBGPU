@@ -11,11 +11,4 @@
 // gbt_global.h include.
 #include "gbt_global.h"
 
-// CUDA_SYNCTHREADS (no underscore) is the spelling used by GBGPU's
-// SharedMemoryGBGPU.cu; gbt_global.h ships CUDA_SYNC_THREADS only.
-// Keep this backwards-compat alias for legacy GBGPU code.
-#ifndef CUDA_SYNCTHREADS
-#define CUDA_SYNCTHREADS CUDA_SYNC_THREADS
-#endif
-
 #endif

@@ -1433,28 +1433,6 @@ void gbgpu_part(nb::module_ &m) {
              "Sum per-binary templates into global A/E data buffers.")
         .def("swap_ll_diff", &GBGPUComputationWrap::swap_ll_diff,
              "Swap-likelihood per-binary differences.")
-        // SharedMemoryGBGPU.hpp (migrated from sharedmemgbgpu.pyx)
-        .def("SharedMemoryWaveComp_wrap",
-             &GBGPUComputationWrap::SharedMemoryWaveComp_wrap,
-             "Shared-memory GB waveform generation.")
-        .def("SharedMemoryLikeComp_wrap",
-             &GBGPUComputationWrap::SharedMemoryLikeComp_wrap,
-             "Shared-memory GB likelihood evaluation.")
-        .def("SharedMemorySwapLikeComp_wrap",
-             &GBGPUComputationWrap::SharedMemorySwapLikeComp_wrap,
-             "Shared-memory GB swap-likelihood evaluation.")
-        .def("SharedMemoryChiSquaredComp_wrap",
-             &GBGPUComputationWrap::SharedMemoryChiSquaredComp_wrap,
-             "Shared-memory GB chi-squared evaluation.")
-        .def("SharedMemoryGenerateGlobal_wrap",
-             &GBGPUComputationWrap::SharedMemoryGenerateGlobal_wrap,
-             "Shared-memory GB global-template generation.")
-        .def("SharedMemoryFstatLikeComp_wrap",
-             &GBGPUComputationWrap::SharedMemoryFstatLikeComp_wrap,
-             "Shared-memory GB F-statistic likelihood evaluation.")
-        .def("SharedMemoryInfoMatComp_wrap",
-             &GBGPUComputationWrap::SharedMemoryInfoMatComp_wrap,
-             "Shared-memory GB Fisher/information-matrix evaluation (mojito).")
         ;
 
     // ========================================================================
@@ -1726,7 +1704,7 @@ void gbgpu_part(nb::module_ &m) {
 
 NB_MODULE(cgbgpu, m) {
     m.doc() = "GBGPU pybind11 backend. Hosts the GB-specific waveform + "
-              "utils wrappers (gbgpu_utils / SharedMemoryGBGPU) plus the "
+              "utils wrappers (gbgpu_utils) plus the "
               "GBTDIonTheFly + GBComputationGroup machinery carved out of "
               "lisa-on-gpu at Phase 3L.7 (2026-06-04).";
     m.attr("TDI_XYZ") = TDI_XYZ;

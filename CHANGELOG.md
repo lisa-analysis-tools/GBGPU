@@ -24,7 +24,15 @@ F-statistics, and many data sets and noise curves in one call.
 - **`information_matrix` has other arguments too:** parameters with one row for each binary, and the
   inverse noise as an array.
 - **`phase_marginalize` is now `phase_maximize`.** That is what it does: it takes the best phase.
-- **If you wrote your own waveform class,** the hook `add_to_argS` is now `add_to_phasing`.
+- **`GBGPU` makes another waveform.** It uses the exact response of lisatools now: moving spacecraft, unequal
+  arms, and an amplitude that grows with the frequency. Before, it took the three arms as equally long. The start
+  and the end of the observation are treated exactly too, and that is most of the difference: the waveforms of
+  version 1.2 are wrong by 0.1 to 4 per cent of the power of the signal, the new ones by 0.003 per cent at most, on
+  the same frequencies. If you compare with stored numbers, expect them to change.
+- **Templates are longer** when you do not give `N`: at least 256 points. Ask `gb.N` for the number.
+- **If you wrote your own waveform class,** the hook `add_to_argS` is now `add_to_phasing`. It gets the phase and the
+  time at the Sun, with the shape `(num_bin, 1, number of times)`. `shift_frequency` is not called any more: the
+  response takes the frequency from the phase.
 - **Upgrade the whole family together.** The compiled modules moved to nanobind. gpubackendtools,
   lisaanalysistools and BBHx have to come from the same generation of releases.
 
@@ -36,8 +44,7 @@ F-statistics, and many data sets and noise curves in one call.
   coefficients, which is much faster.
 - `gbgpu.gbsignalhetcomputations.GBSignalHetComputations`: heterodyned likelihoods around a reference
   for each source.
-- `gbgpu.gbcomps.GBFDComputations`: likelihood and templates in the frequency domain without an
-  approximation of the orbits.
+- `gbgpu.gbcomps.GBFDComputations`: likelihood and templates in the frequency domain with fast kernels.
 - `get_fstat_ll`: the F-statistic in the frequency domain, with the parameters of its maximum.
 - `get_ll`, `generate_global_template` and `information_matrix` take the channels X, Y, Z with their
   full noise matrix, second-generation TDI, and a window. (`coen-rondeel`)
@@ -55,6 +62,9 @@ F-statistics, and many data sets and noise curves in one call.
 
 ### Removed
 
+- The FastGB kernels in C++ and CUDA, and with them the only use of NVIDIA's cuFFTDx. A build for a GPU downloads
+  nothing any more. All methods of `GBGPU` run without them, on the CPU and on a GPU. `use_c_implementation` has no
+  effect; it goes in 2.3.
 - `gbgpu.utils.config`, which could not be imported, `gbgpu.utils.citations`, and the exception classes
   for files and configurations. Nothing used them.
 
@@ -64,6 +74,10 @@ F-statistics, and many data sets and noise curves in one call.
   are. Two formulas now follow the paper it cites, so its numbers can differ from those of the first
   versions: Kepler's law has the mass of all three bodies, and the angle `varpi` is in the right
   quadrant.
+- `GBGPUThirdBody.get_f_derivatives` works. It stopped with an error, or gave wrong numbers. `T2` is in years, as in
+  `run_wave`.
+- `GBGPUThirdBody.get_aLOS` gives the exact acceleration when you do not give a step. Its default step was so small that
+  the result was rounding noise.
 - `inject_signal` counts the start time when it checks that the orbits cover the observation.
 - Results on a GPU come back to the host when they should, and wrong extra arguments raise an error.
   (from #40, `asasli`)
@@ -76,6 +90,11 @@ F-statistics, and many data sets and noise curves in one call.
   where the hook was `add_to_argS`, is right.
 - `GBFDComputations.get_swap_ll_grad_fd` and `GBGPU.get_chi_sqared` are gone. The second never worked.
 - `GBGPU(orbits=...)` works without `force_backend` again.
+- The build option `GBGPU_WITH_SHAREDMEM` has no effect, and `backend.sharedmem` is gone.
+- `information_matrix` compares the steps of a binary on the same frequency bins. Before, a step across the middle
+  between two bins gave a wrong derivative. A step that drowns in rounding is made larger.
+- `get_ll` and `swap_likelihood_difference` count the rows of the data over all GPUs, and `swap_likelihood_difference`
+  runs on the CPU too.
 
 ### Known issues
 

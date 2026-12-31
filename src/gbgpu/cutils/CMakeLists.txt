@@ -10,26 +10,6 @@
 # GPU backend need to be compiled. Let's retrieve these information here:
 get_target_property(GBGPU_WITH_CPU gbgpu WITH_CPU)
 get_target_property(GBGPU_WITH_GPU gbgpu WITH_GPU)
-# Legacy SharedMemoryGBGPU.cu kernels + their cuFFTDx dependency (see the
-# GBGPU_WITH_SHAREDMEM option in the project-root CMakeLists.txt).
-get_target_property(GBGPU_WITH_SHAREDMEM gbgpu WITH_SHAREDMEM)
-
-# Source lists + per-target extras that differ between the two modes, so the
-# nanobind_add_module calls below stay single-form.
-if(GBGPU_WITH_SHAREDMEM)
-  set(GBGPU_SHAREDMEM_CPU_SRC "SharedMemoryGBGPU.cxx")
-  set(GBGPU_SHAREDMEM_GPU_SRC "SharedMemoryGBGPU.cu")
-  set(GBGPU_SHAREDMEM_HEADERS "SharedMemoryGBGPU.hpp")
-  set(GBGPU_SHAREDMEM_GPU_LIBS mathdx::cufftdx)
-  set(GBGPU_SHAREDMEM_DEFS "")
-else()
-  set(GBGPU_SHAREDMEM_CPU_SRC "")
-  set(GBGPU_SHAREDMEM_GPU_SRC "")
-  set(GBGPU_SHAREDMEM_HEADERS "")
-  set(GBGPU_SHAREDMEM_GPU_LIBS "")
-  set(GBGPU_SHAREDMEM_DEFS GBGPU_NO_SHAREDMEM)
-endif()
-
 # Locate the gpubackendtools cutils directory so we can find gbt_global.h /
 # common helpers that LISAanalysistools' Detector.cu pulls in. Mirrors how
 # lisa-on-gpu/src/fastlisaresponse/cutils/CMakeLists.txt does it.
@@ -195,10 +175,9 @@ file(COPY "${LISATOOLS_CUTILS}/Detector.cu"  DESTINATION "${CMAKE_CURRENT_SOURCE
 file(COPY "${LISATOOLS_CUTILS}/Detector.hpp" DESTINATION "${CMAKE_CURRENT_SOURCE_DIR}")
 file(COPY "${LISATOOLS_CUTILS}/global.hpp"   DESTINATION "${CMAKE_CURRENT_SOURCE_DIR}")
 # Phase GBGPU.pybind.bulk (2026-06-04): the per-module Cython binding
-# pipeline (gbgpu_utils_wrap.pyx -> utils, sharedmemgbgpu.pyx ->
-# sharedmem) is retired. Their 9 free functions now live as methods on
-# GBGPUComputationWrap inside the cgbgpu pybind11 module. The underlying
-# gbgpu_utils.cu / SharedMemoryGBGPU.cu sources fold into cgbgpu
+# pipeline (gbgpu_utils_wrap.pyx -> utils) is retired. Its 3 free
+# functions now live as methods on GBGPUComputationWrap inside the
+# cgbgpu pybind11 module. The underlying gbgpu_utils.cu folds into cgbgpu
 # directly, mirroring LAT's binding_flr.cxx + Detector.cxx layout (one
 # .so per backend wheel).
 
@@ -219,16 +198,6 @@ if(GBGPU_WITH_CPU)
             "${CMAKE_CURRENT_BINARY_DIR}/Detector.cxx"
     DEPENDS "Detector.cu"
     VERBATIM)
-
-  if(GBGPU_WITH_SHAREDMEM)
-    add_custom_command(
-      OUTPUT "SharedMemoryGBGPU.cxx"
-      COMMENT "Copy SharedMemoryGBGPU.cu to SharedMemoryGBGPU.cxx (for cgbgpu CPU)"
-      COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/SharedMemoryGBGPU.cu"
-              "${CMAKE_CURRENT_BINARY_DIR}/SharedMemoryGBGPU.cxx"
-      DEPENDS "SharedMemoryGBGPU.cu"
-      VERBATIM)
-  endif()
 
   # Phase 3L.7d (2026-06-04): the GBTDIonTheFly method bodies + the
   # gb_run_wave_tdi kernel/wrap live in gb_tdi_on_the_fly.cu. Copy to
@@ -271,59 +240,6 @@ if(GBGPU_WITH_CPU)
 endif()
 
 
-# III. Declare the GPU backend
-if(GBGPU_WITH_GPU AND GBGPU_WITH_SHAREDMEM)
-  # gbgpu_gpu_utils + gbgpu_gpu_sharedmem (Cython) retired -- functions
-  # migrated to cgbgpu (see below). The cufftdx + nvidia-mathdx download
-  # logic that lived here is preserved for SharedMemoryGBGPU.cu, which
-  # we still compile into cgbgpu.
-  #
-  # NOTE: this whole block exists ONLY for SharedMemoryGBGPU.cu -- it is the
-  # sole `#include <cufftdx.hpp>` in the repo. With
-  # -DGBGPU_WITH_SHAREDMEM=OFF the build needs no network access here.
-
-  file(DOWNLOAD
-      "https://developer.nvidia.com/downloads/compute/cuFFTDx/redist/cuFFTDx/cuda12/nvidia-mathdx-25.06.1-cuda12.tar.gz" # The URL of the file to download
-      "./src/gbgpu/cutils/nvidia-mathdx-25.06.1-cuda12.tar.gz" # The local path to save the file
-      INACTIVITY_TIMEOUT 10 # Optional: Terminate after 10 seconds of inactivity
-      # TIMEOUT 30 # Optional: Terminate after 30 seconds total
-      STATUS download_status # Optional: Store download status in a variable
-      # LOG download_log # Optional: Store a log of the operation in a variable
-      # SHOW_PROGRESS # Optional: Display progress information
-  )
-
-  execute_process(COMMAND tar -xzf "./src/gbgpu/cutils/nvidia-mathdx-25.06.1-cuda12.tar.gz" -C "./src/gbgpu/cutils/")
-  # Define variables for clarity (optional)
-  # set(ARCHIVE_FILE "./src/gbgpu/cutils/nvidia-mathdx-25.06.1-cuda12.tar.gz")
-  # set(EXTRACT_DIR "./src/gbgpu/cutils/") # extract to cutils directory
-
-  # # Create the extraction directory if it doesn't exist
-  # file(MAKE_DIRECTORY "${EXTRACT_DIR}")
-
-  # # Execute the tar command to extract the archive
-  # execute_process(
-  #     COMMAND tar xzf "${ARCHIVE_FILE}"
-  #     WORKING_DIRECTORY "${EXTRACT_DIR}"
-  #     RESULT_VARIABLE TAR_RESULT
-  #     OUTPUT_VARIABLE TAR_OUTPUT
-  #     ERROR_VARIABLE TAR_ERROR
-  # )
-
-  # # Optional: Check for errors
-  # if(NOT TAR_RESULT EQUAL 0)
-  #     message(FATAL_ERROR "Failed to extract archive: ${TAR_ERROR}")
-  # endif()
-  message(STATUS "CMAKE_CURRENT_SOURCE_DIR: ${CMAKE_CURRENT_SOURCE_DIR}")
-  list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/nvidia-mathdx-25.06.1/nvidia/mathdx/25.06/lib/cmake")
-  set(CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/nvidia-mathdx-25.06.1/nvidia/mathdx/25.06/lib/cmake/" "${CMAKE_PREFIX_PATH}")
-  set(mathdx_cufftdx_DISABLE_CUTLASS TRUE)
-  #set(cufftdx_ROOT "./src/gbgpu/cutils/nvidia-mathdx-25.06.1/nvidia/mathdx/25.06/")
-  #find_package(cufftdx REQUIRED CONFIG)
-  set(mathdx_DIR "${CMAKE_CURRENT_SOURCE_DIR}/nvidia-mathdx-25.06.1/nvidia/mathdx/25.06/lib/cmake/mathdx")
-  find_package(mathdx REQUIRED COMPONENTS cufftdx CONFIG PATHS "${CMAKE_CURRENT_SOURCE_DIR}/nvidia-mathdx-25.06.1/nvidia/mathdx/25.06/")
-endif()
-
-
 # ----------------
 # --- cgbgpu (pybind11 module skeleton) ---
 # ----------------
@@ -331,8 +247,7 @@ endif()
 # Phase GBGPU.pybind (2026-06-03): mirror of the BBHx pybind skeleton
 # (BBHx had its skeleton on origin/pybind; GBGPU had no prior pybind
 # work so this is fresh against the post-Phase-3L LAT setup). The
-# pybind11 module is reserved for GB-specific wrappers (gbgpu_utils +
-# SharedMemoryGBGPU as they migrate from the existing Cython modules)
+# pybind11 module is reserved for GB-specific wrappers (gbgpu_utils)
 # and the GBTDIonTheFly + GBComputationGroup + gb_wdm_het_* chunked-
 # heterodyne kernels scheduled for Phase 3L.7. The skeleton commit
 # ships an empty GBGPUComputationWrap; subsequent commits populate it.
@@ -343,19 +258,16 @@ endif()
 
 if(GBGPU_WITH_CPU)
   # cgbgpu CPU build: one .so per backend wheel containing the pybind11
-  # binding + gbgpu_utils + SharedMemoryGBGPU + LAT's Detector +
+  # binding + gbgpu_utils + LAT's Detector +
   # (Phase 3L.7d) GBTDIonTheFly bodies + LAT's LISATDIonTheFly typeinfo.
   nanobind_add_module(gbgpu_cpu_cgbgpu
     binding_gbgpu.cxx
     Detector.cxx
     gbgpu_utils.cxx
-    ${GBGPU_SHAREDMEM_CPU_SRC}
     gb_tdi_on_the_fly.cxx
     lat_tdi_on_the_fly.cxx
     Interpolate.cxx)
   apply_cpu_backend_common_options(cgbgpu)
-  # PUBLIC so binding_gbgpu.hpp's guards apply to every TU of the target.
-  target_compile_definitions(gbgpu_cpu_cgbgpu PUBLIC ${GBGPU_SHAREDMEM_DEFS})
   target_include_directories(gbgpu_cpu_cgbgpu PRIVATE
     "${LISATOOLS_CUTILS}"        # ReturnPointerBase + lisatools_header_abi.hpp + LAT Detector.hpp
     "${GBT_CUTILS}"              # gbt_global.h, pybind11_cuda_array_interface.hpp
@@ -367,18 +279,15 @@ if(GBGPU_WITH_CPU)
   # ${GBT_CUTILS}/gbt_global.h (GPUBackendTools owns the canonical copy).
   target_sources(gbgpu_cpu_cgbgpu PUBLIC FILE_SET HEADERS FILES
                                        binding_gbgpu.hpp gbgpu_utils.hh
-                                       ${GBGPU_SHAREDMEM_HEADERS}
                                        global.hpp Detector.hpp
-                                       global.h
-                                       common.hpp fp16_common.hpp)
+                                       global.h)
   install(TARGETS gbgpu_cpu_cgbgpu
           LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/python${PYTHON_VERSION_MAJOR}.${PYTHON_VERSION_MINOR}/site-packages/gbgpu)
 endif()
 
 if(GBGPU_WITH_GPU)
   # cgbgpu GPU build: same layout, .cu sources compiled directly by
-  # nvcc, plus the mathdx::cufftdx link for SharedMemoryGBGPU.cu. Phase
-  # 3L.7d adds gb_tdi_on_the_fly.cu (GBTDIonTheFly method bodies +
+  # nvcc. Phase 3L.7d adds gb_tdi_on_the_fly.cu (GBTDIonTheFly method bodies +
   # gb_run_wave_tdi kernel/wrap) and pulls in LAT's lat_tdi_on_the_fly.cu
   # so the LISATDIonTheFly virtual-class typeinfo lives in cgbgpu's
   # .so (same pattern as lisa-on-gpu's tdionthefly module since
@@ -389,11 +298,8 @@ if(GBGPU_WITH_GPU)
     "${LISATOOLS_CUTILS}/lat_tdi_on_the_fly.cu"
     "${GBT_CUTILS}/Interpolate.cu"
     gbgpu_utils.cu
-    ${GBGPU_SHAREDMEM_GPU_SRC}
     gb_tdi_on_the_fly.cu)
   apply_gpu_backend_common_options(cgbgpu)
-  # PUBLIC so binding_gbgpu.hpp's guards apply to every TU of the target.
-  target_compile_definitions(gbgpu_gpu_cgbgpu PUBLIC ${GBGPU_SHAREDMEM_DEFS})
   target_include_directories(gbgpu_gpu_cgbgpu PRIVATE
     "${LISATOOLS_CUTILS}"
     "${GBT_CUTILS}"
@@ -404,16 +310,13 @@ if(GBGPU_WITH_GPU)
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY POSITION_INDEPENDENT_CODE ON)
   target_link_libraries(gbgpu_gpu_cgbgpu PUBLIC CUDA::cudart CUDA::cublas
-      CUDA::cusparse ${GBGPU_SHAREDMEM_GPU_LIBS}
-      ${GBT_LAPACKE_LIBS} ${GBT_LAPACKE_EXTRA_LIBS})
+      CUDA::cusparse ${GBT_LAPACKE_LIBS} ${GBT_LAPACKE_EXTRA_LIBS})
   # NB: cuda_complex.hpp deliberately omitted -- pulled transitively via
   # ${GBT_CUTILS}/gbt_global.h (GPUBackendTools owns the canonical copy).
   target_sources(gbgpu_gpu_cgbgpu PUBLIC FILE_SET HEADERS FILES
                                        binding_gbgpu.hpp gbgpu_utils.hh
-                                       ${GBGPU_SHAREDMEM_HEADERS}
                                        global.hpp Detector.hpp
-                                       global.h
-                                       common.hpp fp16_common.hpp)
+                                       global.h)
   install(TARGETS gbgpu_gpu_cgbgpu
           LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/python${PYTHON_VERSION_MAJOR}.${PYTHON_VERSION_MINOR}/site-packages/gbgpu)
 endif()
