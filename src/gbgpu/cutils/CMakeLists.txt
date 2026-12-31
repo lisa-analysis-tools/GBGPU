@@ -15,8 +15,8 @@ get_target_property(GBGPU_WITH_GPU gbgpu WITH_GPU)
 # lisa-on-gpu/src/fastlisaresponse/cutils/CMakeLists.txt does it.
 execute_process(
   COMMAND "${Python_EXECUTABLE}" -c "if True:
-    import gpubackendtools
-    print(gpubackendtools.__file__.split('__init__.py')[0] + 'cutils')"
+    import importlib.util, os
+    print(os.path.join(os.path.dirname(importlib.util.find_spec('gpubackendtools').origin), 'cutils'))"
   OUTPUT_VARIABLE GBT_CUTILS
   OUTPUT_STRIP_TRAILING_WHITESPACE)
 
@@ -26,10 +26,11 @@ execute_process(
 # directly, which guarantees Detector.cu/.hpp + global.hpp are version-
 # matched with the lisaanalysistools build-system dependency declared in
 # this repo's pyproject.toml.
+# (found without importing it, which would need everything that the package needs)
 execute_process(
   COMMAND "${Python_EXECUTABLE}" -c "if True:
-    import lisatools
-    print(lisatools.__file__.split('__init__.py')[0] + 'cutils')"
+    import importlib.util, os
+    print(os.path.join(os.path.dirname(importlib.util.find_spec('lisatools').origin), 'cutils'))"
   OUTPUT_VARIABLE LISATOOLS_CUTILS
   OUTPUT_STRIP_TRAILING_WHITESPACE)
 
@@ -68,7 +69,8 @@ endif()
 if(NOT DEFINED GBT_LAPACKE_EXTRA_LIBS)
   set(GBT_LAPACKE_EXTRA_LIBS "")
 endif()
-if(GBGPU_WITH_CPU OR GBGPU_WITH_GPU)
+# Only the CPU build uses LAPACK: on a GPU, Interpolate.cu calls cuSPARSE.
+if(GBGPU_WITH_CPU)
   enable_language(Fortran)
   get_lapacke()
 endif()
@@ -281,8 +283,6 @@ if(GBGPU_WITH_CPU)
                                        binding_gbgpu.hpp gbgpu_utils.hh
                                        global.hpp Detector.hpp
                                        global.h)
-  install(TARGETS gbgpu_cpu_cgbgpu
-          LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/python${PYTHON_VERSION_MAJOR}.${PYTHON_VERSION_MINOR}/site-packages/gbgpu)
 endif()
 
 if(GBGPU_WITH_GPU)
@@ -303,22 +303,19 @@ if(GBGPU_WITH_GPU)
   target_include_directories(gbgpu_gpu_cgbgpu PRIVATE
     "${LISATOOLS_CUTILS}"
     "${GBT_CUTILS}"
-    "${GBT_LAPACKE_INCLUDE_DIR}" # lapacke.h (for Interpolate.cu's tridiagonal solver)
   )
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_ARCHITECTURES ${GBGPU_CUDA_ARCH})
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_SEPARABLE_COMPILATION ON)
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY POSITION_INDEPENDENT_CODE ON)
   target_link_libraries(gbgpu_gpu_cgbgpu PUBLIC CUDA::cudart CUDA::cublas
-      CUDA::cusparse ${GBT_LAPACKE_LIBS} ${GBT_LAPACKE_EXTRA_LIBS})
+      CUDA::cusparse)
   # NB: cuda_complex.hpp deliberately omitted -- pulled transitively via
   # ${GBT_CUTILS}/gbt_global.h (GPUBackendTools owns the canonical copy).
   target_sources(gbgpu_gpu_cgbgpu PUBLIC FILE_SET HEADERS FILES
                                        binding_gbgpu.hpp gbgpu_utils.hh
                                        global.hpp Detector.hpp
                                        global.h)
-  install(TARGETS gbgpu_gpu_cgbgpu
-          LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/python${PYTHON_VERSION_MAJOR}.${PYTHON_VERSION_MINOR}/site-packages/gbgpu)
 endif()
 
 

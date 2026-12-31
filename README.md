@@ -18,15 +18,14 @@ To install the latest release of `gbgpu` using `pip`, simply run:
 # For CPU-only version
 pip install gbgpu
 
-# For GPU-enabled versions with CUDA 11.Y.Z
-pip install gbgpu-cuda11x
-
 # For GPU-enabled versions with CUDA 12.Y.Z
 pip install gbgpu-cuda12x
 
 # For GPU-enabled versions with CUDA 13.Y.Z
 pip install gbgpu-cuda13x
 ```
+
+There are wheels for Python 3.12 to 3.14: the CPU package for Linux (x86-64, arm64) and macOS 15 or later on Apple silicon, the CUDA plugins for Linux x86-64. On other systems pip builds the CPU package from source. A CUDA plugin brings CuPy, but not NVIDIA's libraries: they come from a CUDA toolkit on the library path, or from `pip install "cupy-cuda12x[ctk]"`. CUDA 13 starts with version 2.0.0b1, which has no plugin for CUDA 11 any more.
 
 The pip releases follow the `master` branch. The `dev` branch (and the documentation built from it) describes the development API, which is installed from source together with the rest of the development stack (see `LISAanalysistools/install.sh`).
 
@@ -96,7 +95,7 @@ To install this software from source, you will need:
 
 - A C++ compiler (g++, clang++, ...)
 - Python >= 3.12 (`requires-python` of `pyproject.toml`)
-- `lisaanalysistools` and `gpubackendtools`: the build copies C++ sources and CMake helpers from both installed packages at configure time. With build isolation, `pip` installs the build requirements itself (`scikit-build-core`, `nanobind`, `lisaanalysistools`, `numpy`); the development stack builds without isolation against its editable installs.
+- `lisaanalysistools` and `gpubackendtools`: the build copies C++ sources and CMake helpers from both installed packages at configure time. With build isolation, `pip` installs the build requirements itself (`scikit-build-core`, `nanobind`, `lisaanalysistools`, `gpubackendtools`, `numpy`); the development stack builds without isolation against its editable installs.
 
 If you want to enable GPU support in GBGPU, you will also need the NVIDIA CUDA Compiler `nvcc` in your path as well as
 the [CUDA toolkit](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/index.html) (with, in particular, the

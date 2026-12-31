@@ -54,6 +54,8 @@ F-statistics, and many data sets and noise curves in one call.
 - The tutorial `examples/fast_likelihood_tutorial.ipynb`. The first tutorial,
   `examples/GBGPU_tutorial.ipynb`, is new too: it runs again, and a test runs its cells.
 - Backends for CUDA 13.
+- Wheels for the CPU on Linux (x86-64 and arm64) and macOS (arm64), and the plug-ins `gbgpu-cuda12x` and
+  `gbgpu-cuda13x` for Linux. Both have the same methods.
 
 ### Changed
 
