@@ -136,20 +136,24 @@ class WaveformTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.gb.run_wave(*self.params.T, T=T, dt=DT, window_alpha=0.1)
 
-    def test_the_start_of_the_orbits(self):
-        """The response reads the orbits before the first sample of the data, where there may be none."""
-        early = GBGPU(orbits=self.orbits, force_backend="cpu", t0=float(self.orbits.t_base[0]))
-        early.run_wave(*self.params.T, T=T, dt=DT, tdi2=True)
-        # a sample that is lost, or 0, would add a constant over all bins
-        first = early.XYZf.copy()
-        later = GBGPU(orbits=self.orbits, force_backend="cpu", t0=float(self.orbits.t_base[0]) + 200.0)
-        params = self.params.copy()
-        params[:, 4] += 2 * np.pi * 200.0 * (params[:, 1] + 100.0 * params[:, 2])
-        params[:, 1] += 200.0 * params[:, 2]
-        later.run_wave(*params.T, T=T, dt=DT, tdi2=True)
-        for a, b in zip(first, later.XYZf):
-            overlap = abs(np.vdot(a, b)) / np.sqrt(power(a) * power(b))
-            self.assertGreater(overlap, 1 - 2e-5)
+    def test_orbits_that_only_cover_the_data(self):
+        """The response reads the orbits before the first sample of the data, where there are none."""
+        table = np.arange(START, START + T + 10.0, 10.0)
+        orbits = EqualArmlengthOrbits(t_arr=table, linear_interp_setup=False, frame="ecliptic", force_backend="cpu")
+        short = GBGPU(orbits=orbits, force_backend="cpu", t0=START)
+        for gb in (short, self.gb):
+            gb.run_wave(*self.params.T, T=T, dt=DT, tdi2=True)
+        # a first or last sample that is lost would add a constant over all bins
+        for a, b in zip(short.XYZf, self.gb.XYZf):
+            self.assertLess(relative_error(a, b), 1e-7)
+
+    def test_a_long_grid_in_parts(self):
+        """A frequency that runs away needs more times than one call of the response takes."""
+        row = self.params[1].copy()
+        row[2] = 2000.0 / T**2  # 2000 bins
+        self.gb.run_wave(*row, T=T, dt=DT, tdi2=True, N=8192)
+        self.assertGreater(num_slow_points(row[1:2], row[2:3], row[3:4], T)[0], 2048)
+        self.assertLess(relative_error(self.on_the_whole_grid(0), self.reference(row)), 1e-4)
 
     def test_scalars_and_the_phase(self):
         self.gb.run_wave(*self.params[0], T=T, dt=DT)
