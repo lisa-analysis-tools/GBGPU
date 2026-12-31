@@ -200,3 +200,45 @@ class FrequencyDerivativesTest(unittest.TestCase):
         """Nothing is left but the binary's own drift; numbers and lists are fine as input."""
         f, fdot, fddot = self.gb.get_f_derivatives(3e-3, 1e-14, 2e-24, 0, 0.4, 0.3, 0.8, 0, t=[[[-1e6, 0.0, 1e6]]], eps=1e6)
         np.testing.assert_allclose([f[0, 0], fdot[0, 0], fddot[0, 0]], [3e-3, 1e-14, 2e-24], rtol=1e-4)
+
+
+class AccelerationTest(unittest.TestCase):
+    """get_aLOS: the derivative of the line-of-sight velocity."""
+
+    A2, varpi, P2 = np.array([2e4, 5e3]), np.array([0.4, 2.0]), np.array([0.8, 0.5])
+    T2 = np.array([0.3, 0.1]) * YRSID_SI
+    t = np.tile(np.linspace(0.0, 2.0, 1001) * YRSID_SI, (2, 1, 1))
+
+    def setUp(self):
+        orbits = EqualArmlengthOrbits(dt=600.0, linear_interp_setup=False, force_backend="cpu")
+        self.gb = GBGPUThirdBody(orbits=orbits, force_backend="cpu")
+
+    def assert_close(self, found, expected, tolerance):
+        """Relative to the largest acceleration of each binary."""
+        self.assertEqual(found.shape, expected.shape)
+        size = np.abs(expected).max(axis=(1, 2))
+        np.testing.assert_array_less(np.abs(found - expected).max(axis=(1, 2)) / size, tolerance)
+
+    def test_circular_outer_orbit(self):
+        """Against the derivative by hand of A2 sin(n (t - T2) + varpi)."""
+        A2, varpi, P2, T2 = (x[:, None, None] for x in (self.A2, self.varpi, self.P2, self.T2))
+        n = 2 * np.pi / (P2 * YRSID_SI)
+        expected = A2 * n * np.cos(n * (self.t - T2) + varpi)
+        found = self.gb.get_aLOS(self.A2, self.varpi, np.zeros(2), self.P2, self.T2, self.t)
+        self.assert_close(found, expected, 1e-10)
+
+    def test_the_default_is_the_limit_of_small_steps(self):
+        """Central differences come close to it with the square of the step."""
+        for e2 in (1e-3, 0.3, 0.7):
+            source = self.A2, self.varpi, np.full(2, e2), self.P2, self.T2, self.t
+            exact = self.gb.get_aLOS(*source)
+            size = np.abs(exact).max()
+            apart = [np.abs(self.gb.get_aLOS(*source, eps=eps) - exact).max() / size for eps in (4e4, 2e4, 1e4)]
+            self.assertLess(apart[2], 1e-3)
+            np.testing.assert_allclose([apart[0] / apart[1], apart[1] / apart[2]], 4.0, rtol=0.05)
+
+    def test_a_given_step_is_a_central_difference(self):
+        e2, n2, eps = np.full(2, 0.3), 2 * np.pi / (self.P2 * YRSID_SI), 3e4
+        up, down = (self.gb.get_vLOS(self.t + x, self.A2, self.varpi, e2, n2, self.T2) for x in (eps, -eps))
+        found = self.gb.get_aLOS(self.A2, self.varpi, e2, self.P2, self.T2, self.t, eps)
+        np.testing.assert_array_equal(found, (up - down) / (2 * eps))

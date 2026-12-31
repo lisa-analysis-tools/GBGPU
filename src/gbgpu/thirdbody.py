@@ -425,11 +425,13 @@ class GBGPUThirdBody(GBGPUBase):
         # return area from trapezoidal rule
         return dtt * (g1 + g3) / 2.0 * PI * 2 / C_SI
 
-    def get_aLOS(self, A2, varpi, e2, P2, T2, t, eps=1e-9):
+    def get_aLOS(self, A2, varpi, e2, P2, T2, t, eps=None):
         """Get line-of-sight acceleration.
 
-        Use central difference with LOS velocity to get
-        LOS acceleration: ``(v_LOS(t + eps) - v_LOS(t - eps)) / (2 eps)``.
+        The derivative of :meth:`get_vLOS`, ``A2 cos(phi2 + varpi) dphi2/dt``, with
+        ``dphi2/dt = n2 (1 + e2 cos(phi2))^2 / (1 - e2^2)^(3/2)`` from Kepler's second law.
+        With ``eps``, the central difference
+        ``(v_LOS(t + eps) - v_LOS(t - eps)) / (2 eps)`` instead.
 
         Args:
             A2 (xp.ndarray): ``(num_bin,)`` line-of-sight velocity amplitude [m/s].
@@ -441,12 +443,20 @@ class GBGPUThirdBody(GBGPUBase):
                 :meth:`get_vLOS` unchanged).
             t (xp.ndarray): Times [s], ``(num_bin, 3, N)`` (any 3D shape with ``num_bin``
                 leading).
-            eps (float, optional): Time step [s]. Default ``1e-9``.
+            eps (float, optional): Time step [s] of the central difference. It must be large
+                against the rounding of ``t`` and small against the outer orbit. Default
+                ``None``: the exact derivative.
 
         Returns:
             xp.ndarray: LOS acceleration [m/s^2], shape of ``t``.
         """
         n2 = 2 * np.pi / (P2 * YRSID_SI)
+        if eps is None:
+            phi2 = self.get_phi(t, T2, e2, n2)
+            A2, varpi, e2, n2 = (x[:, None, None] for x in (A2, varpi, e2, n2))
+            rate = n2 * (1.0 + e2 * np.cos(phi2)) ** 2 / (1.0 - e2 * e2) ** 1.5
+            return A2 * np.cos(phi2 + varpi) * rate
+
         # central differencing for derivative of velocity
         up = self.get_vLOS(t + eps, A2, varpi, e2, n2, T2)
         down = self.get_vLOS(t - eps, A2, varpi, e2, n2, T2)

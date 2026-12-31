@@ -76,6 +76,8 @@ F-statistics, and many data sets and noise curves in one call.
   quadrant.
 - `GBGPUThirdBody.get_f_derivatives` works. It stopped with an error, or gave wrong numbers. `T2` is in years, as in
   `run_wave`.
+- `GBGPUThirdBody.get_aLOS` gives the exact acceleration when you do not give a step. Its default step was so small that
+  the result was rounding noise.
 - `inject_signal` counts the start time when it checks that the orbits cover the observation.
 - Results on a GPU come back to the host when they should, and wrong extra arguments raise an error.
   (from #40, `asasli`)
