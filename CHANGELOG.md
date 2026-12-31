@@ -27,8 +27,8 @@ F-statistics, and many data sets and noise curves in one call.
 - **`GBGPU` makes another waveform.** It uses the exact response of lisatools now: moving spacecraft, unequal
   arms, and an amplitude that grows with the frequency. Before, it took the three arms as equally long. The start
   and the end of the observation are treated exactly too, and that is most of the difference: the waveforms of
-  version 1.2 miss 0.1 to 4 per cent of the signal in power, the new ones about 0.001 per cent, on the same
-  frequencies. If you compare with stored numbers, expect them to change.
+  version 1.2 are wrong by 0.1 to 4 per cent of the power of the signal, the new ones by 0.003 per cent at most, on
+  the same frequencies. If you compare with stored numbers, expect them to change.
 - **Templates are longer** when you do not give `N`: at least 256 points. Ask `gb.N` for the number.
 - **If you wrote your own waveform class,** the hook `add_to_argS` is now `add_to_phasing`. It gets the phase and the
   time at the Sun, with the shape `(num_bin, 1, number of times)`. `shift_frequency` is not called any more: the

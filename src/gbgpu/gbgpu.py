@@ -78,7 +78,8 @@ def num_slow_points(f0, fdot, fddot, T):
 
     The slow function turns with the drift of the frequency, and with the Doppler shift of LISA's year,
     which has as many harmonics as radians of phase. The numbers are measured: with them the squared error
-    of a waveform is below about ``1e-5`` of its power, from 0.4 to 30 mHz and from a month to two years.
+    of a waveform is below about ``1e-5`` of its power, from 0.4 to 30 mHz and from a month to two years, and
+    ``3e-5`` at most for heavy binaries above 10 mHz, whose frequency drifts by more than 100 bins.
 
     Args:
         f0, fdot, fddot (np.ndarray): Frequency [Hz] and its derivatives.
@@ -1277,7 +1278,8 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             start_freq_ind, data_index, noise_index, T, dt, data_length: As in
                 :meth:`get_ll`.
             data_splits, tdi_channel_setup, tdi2, window, window_alpha: As in :meth:`get_ll`.
-            adjust_inplace, num_per_gpu, **kwargs: Ignored.
+            adjust_inplace, num_per_gpu: Ignored.
+            **kwargs: Ignored.
             use_c_implementation (bool, optional): Deprecated, no effect.
             N (int or xp.ndarray, optional): Bins per template. Default ``None``: automatic, the
                 larger one of the two sources.
