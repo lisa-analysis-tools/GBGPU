@@ -12,14 +12,12 @@
 
 See the [documentation](https://lisa-analysis-tools.github.io/GBGPU/) for more details. This code was designed for [arXiv:2205.03461](https://arxiv.org/abs/2205.03461). If you use any part of this code, please cite [arXiv:2205.03461](https://arxiv.org/abs/2205.03461), its [Zenodo page](https://zenodo.org/records/16999246), [arXiv:0704.1808](https://arxiv.org/abs/0704.1808), and [arXiv:1806.00500](https://arxiv.org/abs/1806.00500).
 
-To install the latest release of `gbgpu` using `pip`, simply run:
+To install the latest release of `gbgpu` using `pip`, simply run the following. pip takes a beta version only if
+you name it, as in `pip install gbgpu==2.0.0b1`; otherwise you get the last release, 1.2.
 
 ```sh
 # For CPU-only version
 pip install gbgpu
-
-# For GPU-enabled versions with CUDA 11.Y.Z
-pip install gbgpu-cuda11x
 
 # For GPU-enabled versions with CUDA 12.Y.Z
 pip install gbgpu-cuda12x
@@ -27,6 +25,8 @@ pip install gbgpu-cuda12x
 # For GPU-enabled versions with CUDA 13.Y.Z
 pip install gbgpu-cuda13x
 ```
+
+There are wheels for Python 3.12 to 3.14: the CPU package for Linux (x86-64, arm64) and macOS 15 or later on Apple silicon, the CUDA plugins for Linux x86-64. On other systems pip builds the CPU package from source. A CUDA plugin brings CuPy, but not NVIDIA's libraries: they come from a CUDA toolkit on the library path, or from `pip install "cupy-cuda12x[ctk]"`. CUDA 13 starts with version 2.0.0b1, which has no plugin for CUDA 11 any more.
 
 The pip releases follow the `master` branch. The `dev` branch (and the documentation built from it) describes the development API, which is installed from source together with the rest of the development stack (see `LISAanalysistools/install.sh`).
 
@@ -96,7 +96,7 @@ To install this software from source, you will need:
 
 - A C++ compiler (g++, clang++, ...)
 - Python >= 3.12 (`requires-python` of `pyproject.toml`)
-- `lisaanalysistools` and `gpubackendtools`: the build copies C++ sources and CMake helpers from both installed packages at configure time. With build isolation, `pip` installs the build requirements itself (`scikit-build-core`, `nanobind`, `lisaanalysistools`, `numpy`); the development stack builds without isolation against its editable installs.
+- `lisaanalysistools` and `gpubackendtools`: the build copies C++ sources and CMake helpers from both installed packages at configure time. With build isolation, `pip` installs the build requirements itself (`scikit-build-core`, `nanobind`, `lisaanalysistools`, `gpubackendtools`, `numpy`); the development stack builds without isolation against its editable installs.
 
 If you want to enable GPU support in GBGPU, you will also need the NVIDIA CUDA Compiler `nvcc` in your path as well as
 the [CUDA toolkit](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/index.html) (with, in particular, the
