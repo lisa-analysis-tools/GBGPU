@@ -17,6 +17,15 @@ log-likelihood grows with the square of the SNR, and the sweep that gave the num
 *To settle it:* repeat the sweep for several SNRs, then add the SNR to the table if it matters.
 *Open since August 2026.*
 
+**The taper of the frequency-domain kernels.**
+With ``tukey_alpha`` the taper of ``GBFDComputations`` follows the ``N_sparse`` samples of the kernel, not those
+of the data (``gbfd_build_one_source`` in ``cutils/gb_tdi_on_the_fly.cu``). That is an error of about 2e-5 of the
+power with 1024 points. ``get_ll_grad_fd`` leaves out ``tukey_alpha`` and ``edge_frac`` altogether, so with one of
+them it is not the gradient of ``get_ll_fd``.
+*To settle it:* use ``i / N`` in place of ``i / (N - 1)``, as ``coen-rondeel`` found for the kernels before these
+(``l2d-dev``, 0e14ced), and pass both numbers to the gradient.
+*Open since December 2026.*
+
 GPU
 ---
 
