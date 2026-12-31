@@ -131,3 +131,19 @@ class WaveformTest(unittest.TestCase):
             self.assertFalse(xp.any(xp.isinf(gb.X[i])))
             self.assertFalse(xp.any(xp.isinf(gb.A[i])))
             self.assertFalse(xp.any(xp.isinf(gb.E[i])))
+
+
+class SignTest(unittest.TestCase):
+    def test_a_constant_velocity_is_a_shift_of_the_frequency(self):
+        """The phase and the frequency of the third body have the same sign."""
+        orbits = EqualArmlengthOrbits(dt=600.0, linear_interp_setup=False, force_backend="cpu")
+        gb = GBGPUThirdBody(orbits=orbits, force_backend="cpu")
+        velocity, settings = 2000.0, dict(T=YRSID_SI, dt=15.0, N=256)
+        f0 = 94674.6 / YRSID_SI  # 3 mHz; the shift is 0.63 bins and keeps the carrier bin
+        rest = [0.0, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5]
+        # a circular outer orbit of a million years, seen at its largest velocity
+        gb.run_wave(1e-22, f0, *rest, velocity, np.pi / 2, 0.0, 1e6, 0.0, **settings)
+        moving, start = gb.X.copy(), gb.start_inds.copy()
+        gb.run_wave(1e-22, f0 * (1 + velocity / C_SI), *rest, 0.0, np.pi / 2, 0.0, 1e6, 0.0, **settings)
+        np.testing.assert_array_equal(start, gb.start_inds)
+        np.testing.assert_allclose(moving, gb.X, atol=1e-3 * np.abs(gb.X).max())

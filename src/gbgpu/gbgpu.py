@@ -890,10 +890,11 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             + 1 / 3 * np.pi * fddot[:, None, None] * (xi**3)
         )
 
+        # a derived class adds to the phase of the signal, before the sign turns below
+        argS[:] = self.add_to_phasing(argS, f0, fdot, fddot, xi, *add_args)
+
         # called kdotP in LDC code
         arg_phasing = om[:, None, None] * kdotP - argS
-        # arg_phasing[:] = self.add_to_phasing(arg_phasing, f0, fdot, fddot, xi, *add_args)
-        arg_phasing[:] = getattr(self, "add_to_phasing")(arg_phasing, f0, fdot, fddot, xi, *add_args)
         
         # get Gs transfer functions
         Gs = dict()
@@ -3139,15 +3140,13 @@ class GBGPU(GBGPUBase):
         return fi
 
     def add_to_phasing(self, arg_phase, f0, fdot, fddot, xi, *args):
-        """Hook: add an extra phase to the link-response phasing (identity here).
+        """Hook: add an extra phase to the phase of the signal (identity here).
 
-        :meth:`_construct_slow_part` forms ``arg_phasing = om * kdotP - argS`` (``om = 2 pi
-        f0``, ``kdotP`` the propagation delay to each spacecraft, ``argS`` the source phase)
-        and passes it through this hook before building the transfer functions. (Original
-        author note: the new C code still needs checking against this.)
+        :meth:`_construct_slow_part` passes the phase of the source at each spacecraft through
+        this hook, before it combines it with the delay to the spacecraft.
 
         Args:
-            arg_phase (xp.ndarray): Phasing ``(num_bin, 3, N)`` [rad].
+            arg_phase (xp.ndarray): Phase of the signal, ``(num_bin, 3, N)`` [rad].
             f0 (xp.ndarray): ``(num_bin,)`` frequencies [Hz].
             fdot (xp.ndarray): ``(num_bin,)`` frequency derivatives [Hz/s].
             fddot (xp.ndarray): ``(num_bin,)`` second derivatives [Hz/s^2].
