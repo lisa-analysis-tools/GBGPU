@@ -64,6 +64,10 @@ set_property(
 # Pass -DGBGPU_CUDA_ARCH=<arch> to override (70=V100, 75=Turing, 80=A100,
 # 90=H100); a single arch builds fastest. V100/Turing are NOT in the default.
 
+# GBGPU_CUDA_LTO optimizes the GPU code across source files: see enable_device_lto
+# in cmake_functions.cmake of gpubackendtools.
+option(GBGPU_CUDA_LTO "Link-time optimization of the GPU code" OFF)
+
 set(
   GBGPU_MARCH "native"
   CACHE STRING "Value of the -march compiler option if supported by compiler"

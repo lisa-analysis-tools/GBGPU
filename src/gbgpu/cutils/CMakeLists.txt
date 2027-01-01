@@ -309,6 +309,9 @@ if(GBGPU_WITH_GPU)
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_SEPARABLE_COMPILATION ON)
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY POSITION_INDEPENDENT_CODE ON)
+  if(GBGPU_CUDA_LTO)
+    enable_device_lto(gbgpu_gpu_cgbgpu)
+  endif()
   target_link_libraries(gbgpu_gpu_cgbgpu PUBLIC CUDA::cudart CUDA::cublas
       CUDA::cusparse ${GBT_LAPACKE_LIBS} ${GBT_LAPACKE_EXTRA_LIBS})
   # NB: cuda_complex.hpp deliberately omitted -- pulled transitively via
