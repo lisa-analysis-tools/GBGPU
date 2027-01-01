@@ -1,215 +1,135 @@
 # GBGPU
 
-[![Doc badge](https://img.shields.io/badge/Docs-master-brightgreen)](https://lisa-analysis-tools.github.io/GBGPU/)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.17138723.svg)](https://doi.org/10.5281/zenodo.17138723)
+[![Documentation](https://img.shields.io/badge/docs-gbgpu-brightgreen)](https://lisa-analysis-tools.github.io/GBGPU/)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.6500433.svg)](https://doi.org/10.5281/zenodo.6500433)
 
-`GBGPU` computes gravitational waveforms and LISA likelihoods of Galactic binaries on CPUs and NVIDIA GPUs. It is the Galactic-binary package of LISA Analysis Tools, built on [LISAanalysistools](https://github.com/lisa-analysis-tools/lisa-analysis-tools) (`lisatools`: orbits, TDI, domains, the chunked-heterodyne base) and `gpubackendtools` (backend machinery). It holds two stacks:
+`gbgpu` computes what LISA, the space-based gravitational-wave detector, measures from *galactic binaries*: pairs of
+white dwarfs or other compact stars in our galaxy. It makes the signals of thousands of binaries in one call, and it
+has fast likelihoods for measuring their parameters. It runs on a CPU and on NVIDIA GPUs.
 
-- `gbgpu.gbgpu.GBGPU`: waveforms in the frequency domain, for thousands of binaries in one call (`run_wave`), and likelihoods, global templates and information matrices with them. The response is the exact one of `lisatools`, with moving spacecraft and unequal arms, on the CPU and on a GPU. Only the slow part of the signal is computed, at a few hundred times, as in `FastGB` by Neil Cornish, Tyson Littenberg, Travis Robson and Stas Babak ([arXiv:0704.1808](https://arxiv.org/abs/0704.1808)). Until version 1.2 this class was a version of `FastGB` for GPUs, with its equal-arm response. `gbgpu.thirdbody.GBGPUThirdBody` adds a third body on a long outer orbit.
-- The WDM / FD computation objects: `gbgpu.gbcomps.GBWDMComputations` and `GBFDComputations` (chunked heterodyne), `gbgpu.gbsignalhetcomputations.GBSignalHetComputations` (signal heterodyne), `gbgpu.gblookupcomputations.GBLookupComputations` (direct-to-WDM lookup) and the band likelihood engines of `gbgpu.gb_likelihood`. They run C++/CUDA kernels on the `lisatools` orbits (unequal arms with `L1Orbits` / `ESAOrbits`) and WDM / FD grids, and they are the GB likelihood of the LISA Analysis Tools global fit.
-
-`gbgpu.jax` holds JAX versions of the kernels (validation and autograd; there is no JAX backend).
-
-See the [documentation](https://lisa-analysis-tools.github.io/GBGPU/) for more details. This code was designed for [arXiv:2205.03461](https://arxiv.org/abs/2205.03461). If you use any part of this code, please cite [arXiv:2205.03461](https://arxiv.org/abs/2205.03461), its [Zenodo page](https://zenodo.org/records/16999246), [arXiv:0704.1808](https://arxiv.org/abs/0704.1808), and [arXiv:1806.00500](https://arxiv.org/abs/1806.00500).
-
-To install the latest release of `gbgpu` using `pip`, simply run:
-
-```sh
-# For CPU-only version
-pip install gbgpu
-
-# For GPU-enabled versions with CUDA 11.Y.Z
-pip install gbgpu-cuda11x
-
-# For GPU-enabled versions with CUDA 12.Y.Z
-pip install gbgpu-cuda12x
-
-# For GPU-enabled versions with CUDA 13.Y.Z
-pip install gbgpu-cuda13x
-```
-
-The pip releases follow the `master` branch. The `dev` branch (and the documentation built from it) describes the development API, which is installed from source together with the rest of the development stack (see `LISAanalysistools/install.sh`).
-
-To know your CUDA version, run the tool `nvidia-smi` in a terminal and check the CUDA version reported in the table header:
-
-```sh
-$ nvidia-smi
-+-----------------------------------------------------------------------------------------+
-| NVIDIA-SMI 550.54.15              Driver Version: 550.54.15      CUDA Version: 12.4     |
-|-----------------------------------------+------------------------+----------------------+
-...
-```
-
-Now, in a python file or notebook:
-
-```py3
-import gbgpu
-```
-
-Importing `gbgpu` registers the backends `gbgpu_cpu`, `gbgpu_cuda11x`, `gbgpu_cuda12x` and `gbgpu_cuda13x`. You may check which ones are available:
-
-```py3
->>> for backend in ["cpu", "cuda11x", "cuda12x", "cuda13x"]:
-...     status = "available" if gbgpu.has_backend(backend) else "unavailable"
-...     print(f" - Backend '{backend}': {status}")
- - Backend 'cpu': available
- - Backend 'cuda11x': unavailable
- - Backend 'cuda12x': unavailable
- - Backend 'cuda13x': unavailable
-```
-
-`gbgpu.get_backend("cuda")` returns the first available of `cuda13x`, `cuda12x` and `cuda11x`, and `"gpu"` is (for now) an alias for `"cuda"`. `gbgpu.has_backend` does not resolve these two aliases (it raises `ValueError`), so test the flavors one by one as above.
-
-If you expected a backend to be available but it is not, ask for it with `gbgpu.get_backend` to obtain an error message which can guide you to fix this issue:
-
-```py3
->>> import gbgpu
->>> gbgpu.get_backend("cuda12x")
-...
-gpubackendtools.gpubackendtools.BackendAccessException: Backend 'gbgpu_cuda12x' is unavailable. See previous error messages.
-```
-
-The exceptions chained above the last one give the reason (plugin not installed, no CUDA device or driver, missing `cupy`, ...).
-
-Once GBGPU is working, generate a first batch of waveforms. Every GBGPU class takes its backend from `force_backend`; pass it explicitly. `GBGPU` also requires an orbits object from `lisatools`:
-
-```py3
+```python
 import numpy as np
-from lisatools.detector import EqualArmlengthOrbits
-from lisatools.utils.constants import YRSID_SI
 from gbgpu.gbgpu import GBGPU
+from lisatools.detector import EqualArmlengthOrbits
+from lisatools.sensitivity import get_sensitivity
 
 gb = GBGPU(orbits=EqualArmlengthOrbits(force_backend="cpu"), force_backend="cpu")
-# columns: amp, f0 [Hz], fdot [Hz/s], fddot [Hz/s^2], phi0, iota, psi, lam, beta
-params = np.tile([2e-23, 2e-3, 7.5e-18, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5], (10, 1))
-gb.run_wave(*params.T, T=1.0 * YRSID_SI, dt=10.0)
-gb.XYZf.shape  # (10, 3, gb.N)
+# amplitude, frequency (Hz), its first and second derivative,
+# phase, inclination, polarisation, ecliptic longitude and latitude
+gb.run_wave(1e-22, 4e-3, 1.7e-16, 0.0, 0.5, 1.1, 0.4, 4.6, 0.3, T=3.15e7, dt=10.0)
+# the noise of LISA, with that of all the other galactic binaries in one year of data
+noise = get_sensitivity(gb.freqs[0], sens_fn="A1TDISens", stochastic_params=(3.15e7,))
+snr = np.sqrt(4 * gb.df * np.sum((abs(gb.A[0]) ** 2 + abs(gb.E[0]) ** 2) / noise))
+print(f"signal-to-noise ratio: {snr:.0f}")
 ```
 
-Then check out the [examples notebooks](https://github.com/lisa-analysis-tools/GBGPU/tree/master/examples/). Tutorials for the wider LISA Analysis Tools stack live in [LATW](https://github.com/lisa-analysis-tools/LATW).
+This prints 97, and needs 1 GB of memory.
 
-## Installing from sources
+## The packages
 
-### Prerequisites
+`gbgpu` is one of a family for the analysis of data from LISA. Most people install
+`lisaanalysistools` with a few extras and get the others with it.
 
-To install this software from source, you will need:
+| Package | Import | What it is for | Install it yourself? |
+|---|---|---|---|
+| [lisaanalysistools](https://lisa-analysis-tools.github.io/lisa-analysis-tools/) | `lisatools` | detector, noise, signals, likelihoods, global fit | **yes** |
+| **gbgpu** (this one) | `gbgpu` | waveforms of galactic binaries | comes with the extra `gb` |
+| [bbhx](https://lisa-analysis-tools.github.io/BBHx/) | `bbhx` | waveforms of black hole binaries | comes with the extra `mbhb` |
+| [eryn](https://lisa-analysis-tools.github.io/Eryn/) | `eryn` | the sampler: tempering, changing numbers of sources | comes along. Useful on its own, also outside LISA |
+| [gpubackendtools](https://lisa-analysis-tools.github.io/GPUBackendTools/) | `gpubackendtools` | the CPU and GPU code that all of them share | comes along |
+| [FastEMRIWaveforms](https://github.com/BlackHolePerturbationToolkit/FastEMRIWaveforms) | `few` | waveforms of extreme mass-ratio inspirals; a separate project | only for EMRIs |
+| [LATW](https://github.com/lisa-analysis-tools/LATW) | | the tutorials, as notebooks | to work through them |
 
-- A C++ compiler (g++, clang++, ...)
-- Python >= 3.12 (`requires-python` of `pyproject.toml`)
-- `lisaanalysistools` and `gpubackendtools`: the build copies C++ sources and CMake helpers from both installed packages at configure time. With build isolation, `pip` installs the build requirements itself (`scikit-build-core`, `nanobind`, `lisaanalysistools`, `numpy`); the development stack builds without isolation against its editable installs.
+## Install
 
-If you want to enable GPU support in GBGPU, you will also need the NVIDIA CUDA Compiler `nvcc` in your path as well as
-the [CUDA toolkit](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/index.html) (with, in particular, the
-libraries `CUDA Runtime Library`, `cuBLAS` and `cuSPARSE`). The CUDA code is built for compute capabilities 8.0 and 9.0 by default; pass `--config-settings=cmake.define.GBGPU_CUDA_ARCH=70` (for example) for other GPUs.
-
-### Installation instructions using conda
-
-We recommend to install GBGPU using conda in order to have the compilers all within an environment.
-First clone the repo
-
-```
-git clone https://github.com/lisa-analysis-tools/GBGPU.git
-cd GBGPU
-```
-
-Now create an environment (these instructions work for all platforms but some
-adjustements can be needed, refer to the
-[detailed installation documentation](https://lisa-analysis-tools.github.io/GBGPU/) for more information):
-
-```
-conda create -n gbgpu_env -y -c conda-forge --override-channels \
-    python=3.12 cxx-compiler pkgconfig conda-forge/label/lapack_rc::liblapacke
-```
-
-activate the environment
-
-```
-conda activate gbgpu_env
-```
-
-Then we can install locally for development:
-```
-pip install -e '.[doc,testing]'
-```
-
-### Installation instructions using conda on GPUs and linux
-Below is a quick set of instructions to install the GBGPU package on GPUs and linux.
+Version 2.0, which this page describes, is not on PyPI yet. Until then, install the whole family from source, on Linux
+or macOS, in a new folder. You need [conda](https://conda-forge.org/download/):
 
 ```sh
-conda create -n gbgpu_env -c conda-forge gbgpu-cuda12x python=3.12
-conda activate gbgpu_env
+conda create -n lisatools -c conda-forge --override-channels \
+    python=3.12 cxx-compiler fortran-compiler cmake ninja pkgconfig \
+    conda-forge/label/lapack_rc::liblapacke
+conda activate lisatools
+git clone -b dev https://github.com/lisa-analysis-tools/lisa-analysis-tools.git LISAanalysistools
+bash LISAanalysistools/install.sh
 ```
 
-Test the installation device by running python
+This takes some minutes. [Install](https://lisa-analysis-tools.github.io/lisa-analysis-tools/start/install.html) in the
+documentation of `lisatools` has the rest: Windows, small laptops, and the coming beta for pip and uv.
+
+`pip install gbgpu` gives you the older version 1.2. Many of its methods take other arguments, and its waveforms are
+less accurate: see the
+[changelog](https://github.com/lisa-analysis-tools/GBGPU/blob/dev/CHANGELOG.md).
+
+**On a GPU** from NVIDIA, on Linux, `install.sh` compiles the code for it when it finds the compiler `nvcc`. You also
+need CuPy for your version of CUDA, for example `pip install cupy-cuda12x`. Then ask for it with
+`force_backend="cuda12x"` or `"cuda13x"` where the examples have `"cpu"`. If something is missing, this says what:
+
+<!-- not run: needs a GPU -->
 ```python
 import gbgpu
+
 gbgpu.get_backend("cuda12x")
 ```
 
-### Running the installation
+## Learn
 
-To start the from-source installation, ensure the pre-requisite are met, clone
-the repository, and then simply run a `pip install` command:
+- [First tutorial](https://github.com/lisa-analysis-tools/GBGPU/blob/dev/examples/GBGPU_tutorial.ipynb): the signal of
+  one binary and of thousands, how well LISA measures it, and a third body that pulls on it.
+- [Fast likelihoods](https://github.com/lisa-analysis-tools/GBGPU/blob/dev/examples/fast_likelihood_tutorial.ipynb): for
+  a sampler that needs millions of them.
+- [Documentation](https://lisa-analysis-tools.github.io/GBGPU/): all classes and functions.
+- [Tutorials of the family](https://github.com/lisa-analysis-tools/LATW/tree/dev/tutorials): the workshop notebooks.
+
+## Get help, and help
+
+Questions, bugs and ideas: open an [issue](https://github.com/lisa-analysis-tools/GBGPU/issues).
+Pull requests go to the branch `dev`.
+
+## Cite
+
+Please cite the software on [Zenodo](https://doi.org/10.5281/zenodo.6500433),
+[Katz et al. 2022](https://arxiv.org/abs/2205.03461), for which it was made, and the papers behind the parts that you
+use: [Cornish and Littenberg 2007](https://arxiv.org/abs/0704.1808) for the fast waveforms, and
+[Robson et al. 2018](https://arxiv.org/abs/1806.00500) for the third body. `print(gb.citation)` gives the last two and
+the software as BibTeX.
+
+## Change the code
+
+`install.sh` puts the package next to the others, in the folder `GBGPU`, and installs a link to it. A change in a
+Python file is active the next time you start Python. After a change in a C++ or CUDA file, compile the package again,
+in its folder:
 
 ```sh
-# Clone the repository
-git clone https://github.com/lisa-analysis-tools/GBGPU.git
-cd GBGPU
-
-# Run the install
-pip install .
+export PIP_CONSTRAINT="path/to/LISAanalysistools/constraints/sprint.txt"
+pip install --no-build-isolation -e . \
+    --config-settings=cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG
 ```
 
-If the installation does not work, first check the [detailed installation
-documentation](https://lisa-analysis-tools.github.io/GBGPU/). If
-it still does not work, please open an issue on the
-[GitHub repository](https://github.com/lisa-analysis-tools/GBGPU/issues)
-or contact the developers through other means.
+The constraint file keeps `nanobind` at one version in all packages. Further options go in the same way, each with
+`--config-settings=cmake.define.NAME=VALUE`:
 
+| Option | Meaning |
+|---|---|
+| `GBGPU_WITH_GPU` | `AUTO` (default) compiles the code for the GPU if the CUDA compiler `nvcc` is there; `ON`, `OFF`; `ONLY` leaves out the CPU |
+| `GBGPU_CUDA_ARCH` | the kinds of GPU, default `80;90`. Older GPUs need `70` or `75` |
+| `GBT_LAPACKE_DETECT_WITH` | how to find the library LAPACKE: `AUTO`, `PKGCONFIG`, `CMAKE`, or `DISABLE` |
+| `GBT_LAPACKE_FETCH` | `ON` or `AUTO`: download and compile LAPACKE if it is not found |
 
-
-### Running the Tests
-
-The tests live in the `tests/` directory of the repository (they are not installed with the package). Install the `[testing]` extra, then run the `unittest` module from the repository root:
+The tests are in `tests/`: `python -m unittest discover`. Those for a GPU are skipped without one. The documentation is
+in `docs/source/`. To build it, install `pandoc`, then:
 
 ```sh
-$ git clone https://github.com/lisa-analysis-tools/GBGPU.git
-$ cd GBGPU
-$ pip install '.[testing]'
-$ python -m unittest discover   # or "python -m unittest tests/test*", as the CI does
+pip install -e '.[doc]' --no-build-isolation
+sphinx-build -M html docs/source docs/build --define nbsphinx_execute=never
 ```
-
-The GPU test classes skip without CUDA.
-
-## Contributing
-
-Please open an issue or a pull request on the [GitHub repository](https://github.com/lisa-analysis-tools/GBGPU).
-
-If you want to develop GBGPU and produce documentation, install `gbgpu` from source with the `[doc]` label and in `editable` mode:
-
-```
-$ git clone https://github.com/lisa-analysis-tools/GBGPU.git
-$ cd GBGPU
-$ pip install -e '.[doc,testing]'
-```
-
-This will install necessary packages for building the documentation (`sphinx`, `myst-parser`, `nbsphinx`, `pypandoc`, `sphinx-rtd-theme`, `sphinx-tippy`, ...) and to run the tests. `pypandoc` also needs the `pandoc` program.
-
-The documentation source files are in `docs/source`. To compile the documentation locally, change to the `docs` directory and run `make html` (the CI runs `sphinx-build -M html docs/source docs/build --define nbsphinx_execute=never` from the repository root).
-
-## Versioning
-
-We use [SemVer](http://semver.org/) for versioning. For the versions available, see the [tags on this repository](https://github.com/lisa-analysis-tools/GBGPU/tags).
 
 ## Contributors
 
-A (non-exhaustive) list of contributors to the GBGPU code: Michael Katz (author), Travis Robson, Neil Cornish, Tyson Littenberg, Stas Babak, Mathieu Dubois, Maxime Pigou.
+Michael Katz (author), Travis Robson, Neil Cornish, Tyson Littenberg, Stas Babak, Mathieu Dubois, Maxime Pigou, and
+[others](https://github.com/lisa-analysis-tools/GBGPU/graphs/contributors). The method of the fast waveforms is that of
+`FastGB`, by Neil Cornish, Tyson Littenberg, Travis Robson and Stas Babak.
 
 ## License
 
-This project is licensed under the Apache License - see the [LICENSE](https://github.com/lisa-analysis-tools/GBGPU/blob/master/LICENSE) file for details.
-
-## Citation
-
-Please make sure to cite GBGPU papers and the GBGPU software on [Zenodo](https://zenodo.org/records/17138723).
-There are other papers that require citation based on the classes used: the `citation` property of `GBGPU` and `GBGPUThirdBody` returns the BibTeX entries of the GBGPU Zenodo record, the slow part on a carrier ([arXiv:0704.1808](https://arxiv.org/abs/0704.1808)) and the third-body waveform ([arXiv:1806.00500](https://arxiv.org/abs/1806.00500)).
+Apache License 2.0, see [LICENSE](https://github.com/lisa-analysis-tools/GBGPU/blob/dev/LICENSE).

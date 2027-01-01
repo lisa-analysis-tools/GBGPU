@@ -65,13 +65,6 @@ with the template of the build.
 *To settle it:* leave it out and try an editable install. lisatools has the same question.
 *Open since 2025.*
 
-**The first tutorial does not run.**
-``examples/GBGPU_tutorial.ipynb`` makes ``GBGPU`` without orbits, and stops there. Its part on the information
-matrix needs more than new arguments: ``eps`` is one absolute step for all parameters now, so the
-amplitude and the frequency derivatives have to be scaled with ``parameter_transforms``. The names of the
-hooks for new waveforms have changed too.
-*To settle it:* rewrite these cells and run the notebook in a workflow. *Open since June 2026.*
-
 **Two old tests check little.**
 ``tests/test_gbgpu.py`` and ``tests/test_thirdbody.py`` look for numbers that are not ``nan``, mostly.
 *To settle it:* compare with recorded values. *Open since December 2026.*
