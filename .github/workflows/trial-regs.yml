@@ -35,13 +35,13 @@ jobs:
           F=src/lisatools/cutils/lat_tdi_on_the_fly.cu
           regs() {  # name of the variant; the sources are in /lat
             for a in ${{ matrix.cuda.major == 12 && '70 75 80 86 90' || '75 80 86 90' }}; do
-              nvcc -ccbin g++ -std=c++17 -O3 -DNDEBUG -rdc=true -fPIC -c -D__CUDA_COMPILATION__ "--generate-code=arch=compute_$a,code=[compute_$a,sm_$a]" \
+              nvcc -ccbin g++ -std=c++17 -O3 -DNDEBUG -rdc=true -Xcompiler -fPIC -c -D__CUDA_COMPILATION__ "--generate-code=arch=compute_$a,code=[compute_$a,sm_$a]" \
                 -Xptxas -v -I/lat/src/lisatools/cutils -I/gbt/src/gpubackendtools/cutils /lat/$F -o /tmp/x.o > /tmp/log 2>&1 || { tail -5 /tmp/log; return 0; }
               echo "RESULT $1 sm_$a: $(awk '/Function properties for/{f=$NF} /Used [0-9]+ registers/{match($0,/Used [0-9]+/); print f, substr($0,RSTART+5,RLENGTH-5)}' /tmp/log | sed -E 's/_ZN18LISATDIonTheFlyGPU[0-9]+//; s/EP[^ ]*//; s/Ed[^ ]*//' | sort -k2,2nr | head -6 | tr '\n' ',')"
             done
           }
           at() { git -C /lat checkout -q -f $1; }
-          at f990cc1; regs old
+          at f990cc1; regs old; grep -m3 -n "registers\|Function prop" /tmp/log
           at a4313f9; regs c1
           at b03860e; regs c3
           at b03860e; perl -pi -e 's/^void LISATDIonTheFly::get_tdi_Xf_single\(/__noinline__ void LISATDIonTheFly::get_tdi_Xf_single(/; s/^void LISATDIonTheFly::get_tdi_Xf_single_cached\(/__noinline__ void LISATDIonTheFly::get_tdi_Xf_single_cached(/' /lat/$F; git -C /lat diff --stat | tail -1; regs c3-noinline
