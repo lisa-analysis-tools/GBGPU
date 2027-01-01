@@ -29,6 +29,10 @@ MATH = """#pragma once
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
+#ifndef INFINITY
+#define INFINITY __builtin_huge_valf()
+#define NAN __builtin_nanf("")
+#endif
 #ifndef NULL
 #define NULL 0
 #endif
