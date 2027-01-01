@@ -57,6 +57,7 @@ F-statistics, and many data sets and noise curves in one call.
 ### Changed
 
 - The kernels for the table, the signal heterodyne and the response are faster. (#41, `asasli`)
+- The F-statistic on a grid takes two thirds of the time on a CPU. The results differ by rounding.
 - `gbgpu.has_backend` answers for `"cuda"` and `"gpu"`, and `gbgpu.get_first_backend` takes a list.
 - The constants come from `lisaconstants` 2.0.2. Waveforms change in the last digits.
 
