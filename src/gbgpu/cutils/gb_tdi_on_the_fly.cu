@@ -7086,6 +7086,7 @@ void gb_signal_het_fstat_score_one_source(
         (unsigned long long *) (rpix_all + (size_t) n_stages * stage_stride);
 
     const double TWO_PI = 2.0 * M_PI;
+    const bool one_pass = fs_carrier && (n_stages == 2);
 
     // ========================================================================
     // NODE-STAGE LOOP: one full v5 P1 (node ratios) + P2 (fixed-knot
@@ -7120,8 +7121,19 @@ void gb_signal_het_fstat_score_one_source(
         CUDA_SYNC_THREADS;
 
         // ---- raw TDI at the nodes: candidate basis, then reference --------
-        tof->get_tdi_raw(tdi_c, phiun_c, params_c, t_nodes, n_nodes, bin_i,
-                         nchannels);
+        // The stages 0 and 1 differ only in the polarization angle. Against a carrier
+        // reference tdi_r is free: tdi_c and tdi_r hold the plus and the cross sums of
+        // the channels, which serve both stages.
+        cmplx weight_p(1.0, 0.0), weight_c(0.0, 0.0);
+        if (one_pass) {
+            tof->get_polarization_weights(&weight_p, &weight_c, params_c);
+            if (st == 0)
+                tof->get_tdi_raw_plus_cross(tdi_c, tdi_r, phiun_c, params_c, t_nodes,
+                                            n_nodes, bin_i, nchannels);
+        } else {
+            tof->get_tdi_raw(tdi_c, phiun_c, params_c, t_nodes, n_nodes, bin_i,
+                             nchannels);
+        }
         CUDA_SYNC_THREADS;
         if (fs_carrier) {
             for (int k = THREAD_START_X; k < n_nodes; k += BLOCK_INCR_X)
@@ -7187,7 +7199,9 @@ void gb_signal_het_fstat_score_one_source(
                 double stt, ct;
                 gb_sincos(th, &stt, &ct);
                 for (int c = 0; c < nchannels; ++c) {
-                    const cmplx Mv = tdi_c[(size_t) c * n_nodes + k];
+                    const size_t o = (size_t) c * n_nodes + k;
+                    const cmplx Mv = one_pass ? weight_p * tdi_c[o] + weight_c * tdi_r[o]
+                                              : tdi_c[o];
                     // conj(Mv) * e^{-i th}
                     dlnA[(size_t) c * n_nodes + k] =  Mv.real() * ct - Mv.imag() * stt;
                     dphi[(size_t) c * n_nodes + k] = -Mv.imag() * ct - Mv.real() * stt;
