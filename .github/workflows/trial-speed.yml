@@ -1,0 +1,81 @@
+# A trial, not for merging: every variant of the timing script, built through pip for one
+# architecture, in environments that see the packages of another one.
+name: Trial of the builds for the timing script
+on:
+  push:
+    branches: [trial-speed-builds]
+permissions:
+  contents: read
+concurrency:
+  group: trial-speed-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  pip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    strategy:
+      fail-fast: false
+      matrix:
+        cuda: [{ major: 12, minor: 4, arch: 90 }, { major: 13, minor: 0, arch: 90 }, { major: 12, minor: 9, arch: 80 }]
+    env:
+      V: ${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
+      A: ${{ matrix.cuda.arch }}
+      CUDA: /usr/local/cuda-${{ matrix.cuda.major }}.${{ matrix.cuda.minor }}
+    steps:
+      - name: Compilers
+        run: |
+          dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
+          dnf config-manager --set-enabled powertools
+          dnf install -y -q gcc-toolset-13-gcc-c++ lapack-devel pkgconf-pkg-config
+          dnf install -y -q cuda-nvcc-$V cuda-cudart-devel-$V libcublas-devel-$V libcusparse-devel-$V libnvjitlink-$V
+      - name: Build and import
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$CUDA/bin:$PATH CC=gcc CXX=g++ LD_LIBRARY_PATH=$CUDA/lib64
+          mkdir -p /src
+          for r in "GPUBackendTools device-lto" "lisa-analysis-tools trial-lto-fewer" "GBGPU trial-device-lto"; do
+            set -- $r
+            for i in 1 2 3; do git clone -q --depth 10 -b $2 https://github.com/lisa-analysis-tools/$1.git /src/$1 && break; sleep 20; done
+          done
+          mv /src/lisa-analysis-tools /src/lisatools-fewer
+          git clone -q /src/lisatools-fewer /src/lisatools
+          git -C /src/lisatools checkout -q "$(git -C /src/lisatools log --format=%H --grep='^Build option LISATOOLS_CUDA_LTO' -1)"
+          /opt/python/cp312-cp312/bin/python -m venv /base
+          /base/bin/pip -q install numpy nanobind==2.12.0 scikit-build-core setuptools_scm cython h5py eryn lisaconstants==2.0.2 pyyaml requests \
+            scipy jsonschema matplotlib nvidia-ml-py platformdirs pydantic rich tqdm wrapt multispline numba cupy-cuda${{ matrix.cuda.major }}x
+          /base/bin/pip -q uninstall -y gpubackendtools lisaanalysistools || true
+          SITE=$(/base/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+          VARIANTS="now lto fewer fewer-lto whole"
+          for v in $VARIANTS; do
+            /base/bin/python -m venv /env_$v
+            echo $SITE > $(/env_$v/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/shared.pth
+            /env_$v/bin/python -m pip install -q --ignore-installed --no-deps "cmake>=3.25" ninja
+          done
+          build() {
+            local name=$1 env=$2 repo=$3 p=$4 t=$SECONDS o; shift 4
+            local flags=(); for o in "$@"; do flags+=(-C "cmake.define.$o"); done
+            cp -r /src/$repo /src_$name
+            PATH="/env_$env/bin:$PATH" SETUPTOOLS_SCM_PRETEND_VERSION=2.0.0.dev0 \
+              /env_$env/bin/python -m pip wheel --no-build-isolation --no-deps -v -w /wheels/$name /src_$name \
+              -C build-dir=/build_$name -C cmake.define.${p}_WITH_GPU=ON -C cmake.define.${p}_CUDA_ARCH=$A \
+              -C cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG ${flags[@]+"${flags[@]}"} > /$name.log 2>&1 || { grep -iE "error|fatal" /$name.log | head; tail -30 /$name.log; exit 1; }
+            local so; so=$(find /build_$name -name '*.so' -path '*cuda*' | head -1)
+            echo "RESULT $name: $((SECONDS - t)) s, $(du -k $so | cut -f1) KiB, $(grep -c -- '-dlto' /build_$name/build.ninja || true) lines with -dlto"
+            rm -rf /build_$name /src_$name
+          }
+          into() { local n=$1 v; shift; for v in "$@"; do /env_$v/bin/python -m pip install -q --no-deps --ignore-installed /wheels/$n/*.whl; done; }
+          build gbt now GPUBackendTools GBT; into gbt $VARIANTS
+          for v in $VARIANTS; do
+            src=lisatools; o=; g=
+            case $v in *lto) o=LISATOOLS_CUDA_LTO=ON; g=GBGPU_CUDA_LTO=ON;; whole) g=GBGPU_CUDA_WHOLE=ON;; esac
+            case $v in fewer*) src=lisatools-fewer;; esac
+            if [ $v = whole ]; then into lisatools-now whole; else build lisatools-$v $v $src LISATOOLS $o; into lisatools-$v $v; fi
+            build gbgpu-$v $v GBGPU GBGPU $g; into gbgpu-$v $v
+            /env_$v/bin/python -c "
+          import gpubackendtools, lisatools, gbgpu, importlib
+          c = 'cuda${{ matrix.cuda.major }}x'
+          for m in ('gbt_backend_%s.interp', 'lisatools_backend_%s.pycppdetector', 'gbgpu_backend_%s.cgbgpu'):
+              print('RESULT $v imported', importlib.import_module(m % c).__name__)"
+          done
