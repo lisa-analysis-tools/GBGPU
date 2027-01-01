@@ -27,12 +27,12 @@ jobs:
           dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
           dnf config-manager --set-enabled powertools
           dnf install -y -q gcc-toolset-13-gcc-c++ lapack-devel pkgconf-pkg-config
-          dnf install -y -q cuda-nvcc-$V cuda-cudart-devel-$V libcublas-devel-$V libcusparse-devel-$V libnvjitlink-$V
+          dnf install -y -q cuda-nvcc-$V cuda-cudart-devel-$V libcublas-devel-$V libcusparse-devel-$V libnvjitlink-$V cuda-cuobjdump-$V cuda-nvdisasm-$V
       - name: Build and import
         shell: bash
         run: |
           set -euo pipefail
-          for r in "GPUBackendTools device-lto" "lisa-analysis-tools device-lto" "GBGPU trial-device-lto"; do
+          for r in "GPUBackendTools device-lto" "lisa-analysis-tools trial-lto-fewer" "GBGPU trial-device-lto" "BBHx device-lto"; do
             set -- $r
             for i in 1 2 3; do git clone -q --depth 1 -b $2 https://github.com/lisa-analysis-tools/$1.git /src/$1 && break; sleep 20; done
           done
@@ -59,15 +59,21 @@ jobs:
             echo "RESULT $name: $((SECONDS - t)) s, $(du -k $so | cut -f1) KiB, $(grep -c -- '-dlto' /build_$name/build.ninja) lines with -dlto"
           }
           into() { local n=$1 v; shift; for v in "$@"; do /env_$v/bin/python -m pip install -q --no-deps --ignore-installed /wheels/$n/*.whl; done; }
+          kernel() {
+            cuobjdump -sass -arch sm_90 $(find /build_$1 -name '*.so' -path '*cuda*' | head -1) > /sass.txt
+            /base/bin/python /src/GBGPU/tools/sass_table.py /sass.txt | sed -n '/methods that are/,$p'
+          }
           build gbt now GPUBackendTools GBT; into gbt now lto
-          build lisatools now lisa-analysis-tools LISATOOLS; into lisatools now
-          build lisatools-lto lto lisa-analysis-tools LISATOOLS LISATOOLS_CUDA_LTO=ON; into lisatools-lto lto
-          build gbgpu-lto lto GBGPU GBGPU GBGPU_CUDA_LTO=ON; into gbgpu-lto lto
-          build gbgpu-whole now GBGPU GBGPU GBGPU_CUDA_WHOLE=ON; into gbgpu-whole now
+          build lisatools-fewer now lisa-analysis-tools LISATOOLS; into lisatools-fewer now
+          build lisatools-fewer-lto lto lisa-analysis-tools LISATOOLS LISATOOLS_CUDA_LTO=ON; into lisatools-fewer-lto lto
+          build gbgpu-fewer now GBGPU GBGPU; into gbgpu-fewer now; kernel gbgpu-fewer
+          build gbgpu-fewer-lto lto GBGPU GBGPU GBGPU_CUDA_LTO=ON; into gbgpu-fewer-lto lto; kernel gbgpu-fewer-lto
+          build bbhx-fewer now BBHx BBHX; into bbhx-fewer now
+          build bbhx-fewer-lto lto BBHx BBHX BBHX_CUDA_LTO=ON; into bbhx-fewer-lto lto
           for v in now lto; do
             /env_$v/bin/python -c "
-          import gpubackendtools, lisatools, gbgpu, importlib
-          for m in (gpubackendtools, lisatools, gbgpu): print(m.__file__)
-          for m in ('gbt_backend_cuda${{ matrix.cuda.major }}x.interp', 'lisatools_backend_cuda${{ matrix.cuda.major }}x.pycppdetector', 'gbgpu_backend_cuda${{ matrix.cuda.major }}x.cgbgpu'):
-              print('RESULT $v imported', importlib.import_module(m).__name__)"
+          import gpubackendtools, lisatools, gbgpu, bbhx, importlib
+          c = 'cuda${{ matrix.cuda.major }}x'
+          for m in ('gbt_backend_%s.interp', 'lisatools_backend_%s.pycppdetector', 'gbgpu_backend_%s.cgbgpu', 'bbhx_backend_%s.cbbhx'):
+              print('RESULT $v imported', importlib.import_module(m % c).__name__)"
           done
