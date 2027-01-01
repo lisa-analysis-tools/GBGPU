@@ -68,7 +68,9 @@ for a in all all-major; do
   echo "RESULT $p, $a: $(ninja -C /b/special -t commands | grep -- '-x cu' | head -1 | grep -o 'lto_[0-9a]*' | sort -u | tr '\n' ' ')"
 done
 if configure $p /b/special -D${p}_CUDA_ARCH=native -D${p}_CUDA_LTO=ON > /out/special_native.log 2>&1; then
-  echo "RESULT $p, native without a GPU: configured?"
+  echo "RESULT $p, native without a GPU: $(ninja -C /b/special -t commands | grep -- '-x cu' | head -1 | grep -o 'generate-code=[^"]*' | sort -u | tr '\n' ' ')"
+  cmake -L /b/special 2> /dev/null | grep -i cuda; grep -h ARCHITECTURES_NATIVE /b/special/CMakeFiles/*/CMakeCUDACompiler.cmake || true
+  grep -A4 "native architecture" /b/special/CMakeFiles/CMakeConfigureLog.yaml | head -12 || true
 else
   echo "RESULT $p, native without a GPU: $(grep -A3 'CMake Error' /out/special_native.log | tr '\n' ' ' | cut -c1-300)"
 fi
@@ -87,7 +89,9 @@ build() {  # package, variant, options
   for a in 80 90; do
     cuobjdump -sass -arch sm_$a "$so" > /b/sass.txt 2> /dev/null || true
     python /src/GBGPU/tools/sass_table.py /b/sass.txt > /out/sass_$p-$v-sm_$a.tsv
-    echo "    sm_$a: $(tail -1 /out/sass_$p-$v-sm_$a.tsv)"
+    echo "    sm_$a: $(sed -n '/methods that are/,$p' /out/sass_$p-$v-sm_$a.tsv)"
+    # the machine code of the TDI on the fly, to look at
+    awk '/Function : /{on = /run_wave_tdi|get_tdi|get_pos|get_light|get_window|get_hp_hc|get_phase|get_amp/} on' /b/sass.txt | gzip > /out/sass_$p-$v-sm_$a.txt.gz
   done
   cuobjdump -lelf "$so" > /out/elf_$p-$v.txt 2>&1 || true
   ( cd "$(dirname "$so")"; m=$(basename "$so"); LD_LIBRARY_PATH=$CUDA/lib64 python -c "import ${m%%.*} as m; print('    it can be imported,', len(dir(m)), 'names')" 2>&1 | tail -1 )

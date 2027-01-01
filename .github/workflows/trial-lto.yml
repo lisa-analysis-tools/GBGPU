@@ -39,7 +39,7 @@ jobs:
           dnf config-manager --set-enabled powertools
           dnf install -y -q lapack-devel pkgconf-pkg-config
           pkg-config --modversion lapacke; pkg-config --cflags --libs lapacke
-          dnf install -y -q cuda-nvcc-$V cuda-cudart-devel-$V libcublas-devel-$V libcusparse-devel-$V cuda-cuobjdump-$V cuda-nvdisasm-$V
+          dnf install -y -q cuda-nvcc-$V cuda-cudart-devel-$V libcublas-devel-$V libcusparse-devel-$V cuda-cuobjdump-$V cuda-nvdisasm-$V libnvjitlink-$V
           $CUDACXX --version; df -h / | tail -1; nproc; free -g | head -2
       - name: Sources
         run: |
