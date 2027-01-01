@@ -23,15 +23,13 @@ EMPTY = ["algorithm", "complex", "cstddef", "cstdint", "cstdio", "cstdlib", "ios
          "stdio.h", "string", "vector", "cmath"]
 # of CUB the device code needs these two; the header for all of it has host functions
 CUB = "#pragma once\n#include <cub/block/block_reduce.cuh>\n#include <cub/block/block_scan.cuh>\n"
-# older versions of CUB include the header of the CUDA runtime, which is for the host
-RUNTIME = "#pragma once\ntypedef int cudaError_t;\n#define cudaSuccess 0\n"
 MATH = """#pragma once
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
 #ifndef INFINITY
-#define INFINITY __builtin_huge_valf()
-#define NAN __builtin_nanf("")
+#define INFINITY ((float) (1e308 * 10.0))
+#define NAN (INFINITY - INFINITY)
 #endif
 #ifndef NULL
 #define NULL 0
@@ -101,11 +99,12 @@ def write_sources(folder, cutils):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     texts = {}
+    read = lambda f: without_comments(f.read_text()).replace("#include <cub/cub.cuh>", '#include "cub_blocks.h"')
     for d in map(Path, cutils):
         for f in sorted(d.iterdir()):
             if f.suffix in (".h", ".hh", ".hpp") or f.name in ("Detector.cu", "lat_tdi_on_the_fly.cu"):
-                texts.setdefault(f.name, without_comments(f.read_text()))
-    main = without_comments((Path(cutils[-1]) / "gb_tdi_on_the_fly.cu").read_text())
+                texts.setdefault(f.name, read(f))
+    main = read(Path(cutils[-1]) / "gb_tdi_on_the_fly.cu")
     main = main[:main.index("void gb_run_wave_tdi_wrap(")]       # nothing below is needed
     names = device_names([*texts.values(), main])
     for name, text in texts.items():
@@ -113,9 +112,7 @@ def write_sources(folder, cutils):
     for name in EMPTY:
         (folder / name).write_text("")
     (folder / "math.h").write_text(MATH)
-    (folder / "cub").mkdir(exist_ok=True)
-    (folder / "cub" / "cub.cuh").write_text(CUB)
-    (folder / "cuda_runtime_api.h").write_text(RUNTIME)
+    (folder / "cub_blocks.h").write_text(CUB)
     source = ('#include <math.h>\n#include "Detector.cu"\n#undef NUM_THREADS\n#include "lat_tdi_on_the_fly.cu"\n'
               + device_part(main, names))
     (folder / "kernel.cu").write_text(source)

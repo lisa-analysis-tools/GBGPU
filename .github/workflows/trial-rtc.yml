@@ -25,9 +25,10 @@ jobs:
       - name: Compilers
         run: |
           dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
-          dnf install -y -q cuda-nvcc-$V cuda-cccl-$V cuda-cuobjdump-$V cuda-nvdisasm-$V
+          dnf install -y -q cuda-nvcc-$V cuda-cuobjdump-$V cuda-nvdisasm-$V
           /opt/python/cp312-cp312/bin/python -m pip -q install --target /nvrtc "${{ matrix.cuda.major == 12 && 'nvidia-cuda-nvrtc-cu12==12.4.*' || 'nvidia-cuda-nvrtc==13.0.*' }}"
           find /nvrtc -name "libnvrtc*"
+          /opt/python/cp312-cp312/bin/python -m pip -q install --no-deps --target /cupy "${{ matrix.cuda.major == 12 && 'cupy-cuda12x==13.6.0' || 'cupy-cuda13x==14.3.0' }}"
       - name: Sources
         run: |
           for r in GPUBackendTools lisa-analysis-tools; do
@@ -38,11 +39,11 @@ jobs:
         run: |
           PY=/opt/python/cp312-cp312/bin/python
           $PY /src/GBGPU/tools/raw_module.py /rtc /src/GPUBackendTools/src/gpubackendtools/cutils /src/lisa-analysis-tools/src/lisatools/cutils /src/GBGPU/src/gbgpu/cutils
-          CUB=$(find -L $CUDA/ -name cub.cuh | head -1); CUB=$(dirname $(dirname $CUB)); echo $CUB
+          CUB=/cupy/cupy/_core/include/cupy/_cccl; ls $CUB
           export LD_LIBRARY_PATH=$(dirname "$(find /nvrtc -name 'libnvrtc.so.*' | head -1)")
           mkdir -p /out; ok=0
           for a in 80 90; do
-            $PY /src/GBGPU/tools/rtc_trial.py "$(find /nvrtc -name 'libnvrtc.so.*' | head -1)" /rtc /out/raw-$a.cubin $a $CUB || ok=1
+            $PY /src/GBGPU/tools/rtc_trial.py "$(find /nvrtc -name 'libnvrtc.so.*' | head -1)" /rtc /out/raw-$a.cubin $a $CUB/cub $CUB/thrust $CUB/libcudacxx || ok=1
             [ -f /out/raw-$a.cubin ] && $CUDA/bin/cuobjdump -sass /out/raw-$a.cubin > /out/raw-$a.sass
             [ -f /out/raw-$a.sass ] && $PY /src/GBGPU/tools/sass_table.py /out/raw-$a.sass
           done
