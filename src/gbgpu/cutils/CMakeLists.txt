@@ -292,13 +292,23 @@ if(GBGPU_WITH_GPU)
   # so the LISATDIonTheFly virtual-class typeinfo lives in cgbgpu's
   # .so (same pattern as lisa-on-gpu's tdionthefly module since
   # Phase 3L.5).
+  # Measuring only: with GBGPU_CUDA_WHOLE=ON one file that includes the others, without -rdc
+  option(GBGPU_CUDA_WHOLE "All GPU sources as one file, for measuring" OFF)
+  if(GBGPU_CUDA_WHOLE)
+    set(GPU_SOURCES gbgpu_whole.cu)
+    set(SEPARABLE OFF)
+  else()
+    set(GPU_SOURCES
+      "${LISATOOLS_CUTILS}/Detector.cu"
+      "${LISATOOLS_CUTILS}/lat_tdi_on_the_fly.cu"
+      "${GBT_CUTILS}/Interpolate.cu"
+      gbgpu_utils.cu
+      gb_tdi_on_the_fly.cu)
+    set(SEPARABLE ON)
+  endif()
   nanobind_add_module(gbgpu_gpu_cgbgpu
     binding_gbgpu.cxx
-    "${LISATOOLS_CUTILS}/Detector.cu"
-    "${LISATOOLS_CUTILS}/lat_tdi_on_the_fly.cu"
-    "${GBT_CUTILS}/Interpolate.cu"
-    gbgpu_utils.cu
-    gb_tdi_on_the_fly.cu)
+    ${GPU_SOURCES})
   apply_gpu_backend_common_options(cgbgpu)
   target_include_directories(gbgpu_gpu_cgbgpu PRIVATE
     "${LISATOOLS_CUTILS}"
@@ -306,8 +316,8 @@ if(GBGPU_WITH_GPU)
     "${GBT_LAPACKE_INCLUDE_DIR}" # lapacke.h (for Interpolate.cu's tridiagonal solver)
   )
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_ARCHITECTURES ${GBGPU_CUDA_ARCH})
-  set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_SEPARABLE_COMPILATION ON)
-  set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
+  set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_SEPARABLE_COMPILATION ${SEPARABLE})
+  set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ${SEPARABLE})
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY POSITION_INDEPENDENT_CODE ON)
   if(GBGPU_CUDA_LTO)
     enable_device_lto(gbgpu_gpu_cgbgpu)

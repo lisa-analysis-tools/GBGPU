@@ -1,0 +1,53 @@
+# A trial, not for merging: compiles the GPU code of the four packages with and without link-time
+# optimization, for the CUDA versions and architectures of the wheels. Nothing is published.
+name: Trial of link-time optimization
+on:
+  push:
+    branches: [trial-device-lto]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: trial-lto-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  lto:
+    name: CUDA ${{ matrix.cuda.major }}, ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [gbgpu, others]
+        cuda:
+          - { major: 12, minor: 4, gpus: '70;75;80;86;90' }
+          - { major: 13, minor: 0, gpus: '75;80;86;90' }
+    env:
+      V: ${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
+      CUDA: /usr/local/cuda-${{ matrix.cuda.major }}.${{ matrix.cuda.minor }}
+      GPUS: ${{ matrix.cuda.gpus }}
+      CC: /opt/rh/gcc-toolset-13/root/usr/bin/gcc
+      CXX: /opt/rh/gcc-toolset-13/root/usr/bin/g++
+      CUDAHOSTCXX: /opt/rh/gcc-toolset-13/root/usr/bin/g++
+      CUDACXX: /usr/local/cuda-${{ matrix.cuda.major }}.${{ matrix.cuda.minor }}/bin/nvcc
+    steps:
+      - name: Compilers
+        run: |
+          dnf install -y -q gcc-toolset-13-gcc-c++
+          dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
+          dnf install -y -q cuda-nvcc-$V cuda-cudart-devel-$V libcublas-devel-$V libcusparse-devel-$V cuda-cuobjdump-$V cuda-nvdisasm-$V
+          $CUDACXX --version; df -h / | tail -1; nproc; free -g | head -2
+      - name: Sources
+        run: |
+          for r in GPUBackendTools lisa-analysis-tools BBHx; do
+            git clone -q -b device-lto https://github.com/lisa-analysis-tools/$r.git /src/$r
+          done
+          git clone -q -b trial-device-lto https://github.com/lisa-analysis-tools/GBGPU.git /src/GBGPU
+      - name: Trial
+        run: bash /src/GBGPU/tools/trial_lto.sh ${{ matrix.part }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: trial-cuda${{ matrix.cuda.major }}-${{ matrix.part }}
+          path: /out
