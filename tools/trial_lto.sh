@@ -6,7 +6,9 @@ mkdir -p /out /b
 /opt/python/cp312-cp312/bin/python -m venv /venv
 . /venv/bin/activate
 pip -q install --upgrade pip
-pip -q install numpy nanobind==2.12.0 scikit-build-core setuptools_scm cython h5py cmake ninja
+pip -q install numpy nanobind==2.12.0 scikit-build-core setuptools_scm cython h5py cmake ninja \
+  eryn lisaconstants==2.0.2 pyyaml requests scipy jsonschema matplotlib nvidia-ml-py platformdirs pydantic rich tqdm wrapt
+pip -q uninstall -y gpubackendtools lisaanalysistools 2> /dev/null || true
 cmake --version | head -1
 git config --global --add safe.directory '*'
 declare -A DIR=([GBT]=GPUBackendTools [LISATOOLS]=lisa-analysis-tools [GBGPU]=GBGPU [BBHX]=BBHx)
@@ -23,12 +25,10 @@ state() {
   done
   versions
   for p in GBT LISATOOLS; do
-    pip -q install --no-build-isolation --force-reinstall $([ -e /b/deps ] && echo --no-deps) \
+    pip -q install --no-build-isolation --force-reinstall --no-deps \
       -C cmake.define.${p}_WITH_GPU=BARE /src/${DIR[$p]} > /out/pip.log 2>&1 || { tail -40 /out/pip.log; exit 1; }
   done
-  touch /b/deps
 }
-versions() { for p in GBT LISATOOLS GBGPU BBHX; do echo "$1${p} $(git -C /src/${DIR[$p]} log -1 --format='%h %s')"; done; }
 versions() { for p in GBT LISATOOLS GBGPU BBHX; do echo "  $p $(git -C /src/${DIR[$p]} log -1 --format='%h %s')"; done; }
 
 configure() {  # package, folder, further options
