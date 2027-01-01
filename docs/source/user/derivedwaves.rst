@@ -15,6 +15,10 @@ effect that changes the phase of the signal, with up to three methods that
 
 .. code-block:: python
 
+    import numpy as np
+    from gbgpu.gbgpu import GBGPUBase
+
+
     class Wobble(GBGPUBase):
         """A binary whose phase swings by ``depth`` radians with a period of ``days``."""
 
