@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [{ major: 12, minor: 4 }, { major: 13, minor: 0 }]
+        cuda: [{ major: 12, minor: 4 }, { major: 12, minor: 6 }, { major: 12, minor: 9 }, { major: 13, minor: 0 }, { major: 13, minor: 3 }]
     env:
       V: ${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
       CUDA: /usr/local/cuda-${{ matrix.cuda.major }}.${{ matrix.cuda.minor }}
@@ -33,13 +33,14 @@ jobs:
           for i in 1 2 3; do git clone -q -b tidy $U/GPUBackendTools.git /gbt && break; sleep 15; done
           for i in 1 2 3; do git clone -q -b tdi-fewer-evaluations $U/lisa-analysis-tools.git /lat && break; sleep 15; done
           for i in 1 2 3; do git clone -q -b fd-closed-form $U/GBGPU.git /gbgpu && break; sleep 15; done
+          git clone -q -b trial-raw-module $U/GBGPU.git /gbgpu-trial
           export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$CUDA/bin:$PATH
           F=src/lisatools/cutils/lat_tdi_on_the_fly.cu
-          A="${{ matrix.cuda.major == 12 && '70 75 80 86 90' || '75 80 86 90' }}"
+          A="86 90"
           G=(); for a in $A; do G+=("--generate-code=arch=compute_$a,code=[compute_$a,sm_$a]"); done
           I="-I/lat/src/lisatools/cutils -I/gbt/src/gpubackendtools/cutils -I/gbgpu/src/gbgpu/cutils -I/usr/include/lapacke"
           one() { nvcc -ccbin g++ -std=c++17 -O3 -DNDEBUG -rdc=true -Xcompiler -fPIC -D__CUDA_COMPILATION__ "${G[@]}" $I -c $1 -o $2 > /tmp/log 2>&1 || { grep -m5 error /tmp/log; exit 1; }; }
-          git -C /lat checkout -q b03860e
+          git -C /lat checkout -q 1ed6144; cp /gbgpu-trial/tools/weights_end.py /w.py
           C=/gbgpu/src/gbgpu/cutils
           one $C/gb_tdi_on_the_fly.cu /gb.o & one $C/gbgpu_utils.cu /utils.o & one /gbt/src/gpubackendtools/cutils/Interpolate.cu /interp.o & one /lat/src/lisatools/cutils/Detector.cu /det.o & wait
           regs() {  # name of the variant; the sources are in /lat
@@ -52,10 +53,10 @@ jobs:
               echo "RESULT $1: GBGPU DOES NOT LINK: $(grep -oE "target: sm_[0-9]+|max regcount of [0-9]+|with regcount of [0-9]+" /tmp/link | sort | uniq -c | tr '\n' ',')"; fi
           }
           at() { git -C /lat checkout -q -f $1; }
-          at f990cc1; regs old
-          at a4313f9; regs c1
-          at aa954dd; regs c2
-          at b03860e; regs c3
-          at b03860e; perl -pi -e 's/^void LISATDIonTheFly::get_tdi_Xf_single\(/__noinline__ void LISATDIonTheFly::get_tdi_Xf_single(/; s/^void LISATDIonTheFly::get_tdi_Xf_single_cached\(/__noinline__ void LISATDIonTheFly::get_tdi_Xf_single_cached(/' /lat/$F; regs c3-noinline
-          at b03860e; perl -0pi -e 's/#ifdef __CUDA_ARCH__\n    double sin_phase, cos_phase;\n    sincos\(phase, &sin_phase, &cos_phase\);\n#else\n(.*?)#endif\n/$1/s' /lat/$F; regs c3-sin-and-cos
-          at b03860e; perl -0pi -e 's/(CUDA_DEVICE\n)cmplx LISATDIonTheFly::get_strain/$1__noinline__ cmplx LISATDIonTheFly::get_strain/' /lat/$F; regs c3-strain-noinline
+          PY=/opt/python/cp312-cp312/bin/python
+          calm() { perl -0pi -e 's/CUDA_DEVICE\n(cmplx LISATDIonTheFly::get_strain)/CUDA_DEVICE __noinline__\n$1/' /lat/$F; }
+          at 1ed6144; regs A-branch
+          at 1ed6144; $PY /w.py /lat/$F; regs B-weights-at-the-end
+          at 1ed6144; $PY /w.py /lat/$F; calm; regs C-weights-at-the-end-strain-noinline
+          at 1ed6144; perl -0pi -e 's/CUDA_DEVICE\n(void LISATDIonTheFly::get_all_light)/CUDA_DEVICE __noinline__\n$1/' /lat/$F; regs D-travel-times-noinline
+          at 1ed6144; $PY /w.py /lat/$F; perl -0pi -e 's/CUDA_DEVICE\n(void LISATDIonTheFly::get_all_light)/CUDA_DEVICE __noinline__\n$1/' /lat/$F; regs E-B-and-D
