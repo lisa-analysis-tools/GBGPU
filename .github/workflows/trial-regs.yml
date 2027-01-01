@@ -23,7 +23,8 @@ jobs:
       - name: Compilers
         run: |
           dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
-          dnf install -y -q gcc-toolset-13-gcc-c++ cuda-nvcc-$V cuda-cudart-devel-$V
+          dnf install -y -q gcc-toolset-13-gcc-c++ cuda-nvcc-$V cuda-cudart-devel-$V cuda-cuobjdump-$V libcusparse-devel-$V libcublas-devel-$V
+          dnf config-manager --set-enabled powertools; dnf install -y -q lapack-devel
       - name: Registers
         shell: bash
         run: |
@@ -31,19 +32,30 @@ jobs:
           U=https://github.com/lisa-analysis-tools
           for i in 1 2 3; do git clone -q -b tidy $U/GPUBackendTools.git /gbt && break; sleep 15; done
           for i in 1 2 3; do git clone -q -b tdi-fewer-evaluations $U/lisa-analysis-tools.git /lat && break; sleep 15; done
+          for i in 1 2 3; do git clone -q -b fd-closed-form $U/GBGPU.git /gbgpu && break; sleep 15; done
           export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$CUDA/bin:$PATH
           F=src/lisatools/cutils/lat_tdi_on_the_fly.cu
+          A="${{ matrix.cuda.major == 12 && '70 75 80 86 90' || '75 80 86 90' }}"
+          G=(); for a in $A; do G+=("--generate-code=arch=compute_$a,code=[compute_$a,sm_$a]"); done
+          I="-I/lat/src/lisatools/cutils -I/gbt/src/gpubackendtools/cutils -I/gbgpu/src/gbgpu/cutils -I/usr/include/lapacke"
+          one() { nvcc -ccbin g++ -std=c++17 -O3 -DNDEBUG -rdc=true -Xcompiler -fPIC -D__CUDA_COMPILATION__ "${G[@]}" $I -c $1 -o $2 > /tmp/log 2>&1 || { grep -m5 error /tmp/log; exit 1; }; }
+          git -C /lat checkout -q b03860e
+          C=/gbgpu/src/gbgpu/cutils
+          one $C/gb_tdi_on_the_fly.cu /gb.o & one $C/gbgpu_utils.cu /utils.o & one /gbt/src/gpubackendtools/cutils/Interpolate.cu /interp.o & one /lat/src/lisatools/cutils/Detector.cu /det.o & wait
           regs() {  # name of the variant; the sources are in /lat
-            for a in ${{ matrix.cuda.major == 12 && '70 75 80 86 90' || '75 80 86 90' }}; do
-              nvcc -ccbin g++ -std=c++17 -O3 -DNDEBUG -rdc=true -Xcompiler -fPIC -c -D__CUDA_COMPILATION__ "--generate-code=arch=compute_$a,code=[compute_$a,sm_$a]" \
-                -Xptxas -v -I/lat/src/lisatools/cutils -I/gbt/src/gpubackendtools/cutils /lat/$F -o /tmp/x.o > /tmp/log 2>&1 || { tail -5 /tmp/log; return 0; }
-              echo "RESULT $1 sm_$a: $(awk '/Function properties for/{f=$NF} /Used [0-9]+ registers/{match($0,/Used [0-9]+/); print f, substr($0,RSTART+5,RLENGTH-5)}' /tmp/log | sed -E 's/_ZN18LISATDIonTheFlyGPU[0-9]+//; s/EP[^ ]*//; s/Ed[^ ]*//' | sort -k2,2nr | head -6 | tr '\n' ',')"
+            one /lat/$F /lat.o
+            for a in $A; do
+              echo "RESULT $1 sm_$a: $(cuobjdump -elf -arch sm_$a /lat.o 2> /dev/null | grep -A3 EIATTR_REGCOUNT | grep -oE "function: _ZN18LISATDIonTheFlyGPU[^(]*\([^)]*\)[^0-9]*register count: [0-9]+" | sed -E 's/function: _ZN18LISATDIonTheFlyGPU[0-9]+//; s/E[PdR][^ ]*//; s/register count://' | sort -k2,2nr | head -5 | tr '\n' ',')"
             done
+            cuobjdump -elf -arch sm_90 /lat.o 2> /dev/null | grep -A4 -m2 REGCOUNT | head -5 > /tmp/sample
+            if nvcc -ccbin g++ -O3 "${G[@]}" -dlink /lat.o /gb.o /utils.o /interp.o /det.o -o /dlink.o -lcudart_static > /tmp/link 2>&1; then echo "RESULT $1: GBGPU links"; else
+              echo "RESULT $1: GBGPU DOES NOT LINK: $(grep -oE "target: sm_[0-9]+|max regcount of [0-9]+|with regcount of [0-9]+" /tmp/link | sort | uniq -c | tr '\n' ',')"; fi
           }
           at() { git -C /lat checkout -q -f $1; }
-          at f990cc1; regs old; grep -m3 -n "registers\|Function prop" /tmp/log
+          at f990cc1; regs old; cat /tmp/sample
           at a4313f9; regs c1
+          at aa954dd; regs c2
           at b03860e; regs c3
-          at b03860e; perl -pi -e 's/^void LISATDIonTheFly::get_tdi_Xf_single\(/__noinline__ void LISATDIonTheFly::get_tdi_Xf_single(/; s/^void LISATDIonTheFly::get_tdi_Xf_single_cached\(/__noinline__ void LISATDIonTheFly::get_tdi_Xf_single_cached(/' /lat/$F; git -C /lat diff --stat | tail -1; regs c3-noinline
-          at b03860e; perl -0pi -e 's/#ifdef __CUDA_ARCH__\n    double sin_phase, cos_phase;\n    sincos\(phase, &sin_phase, &cos_phase\);\n#else\n(.*?)#endif\n/$1/s' /lat/$F; git -C /lat diff --stat | tail -1; regs c3-sin-and-cos
-          at b03860e; perl -0pi -e 's/(CUDA_DEVICE\n)cmplx LISATDIonTheFly::get_strain/$1__noinline__ cmplx LISATDIonTheFly::get_strain/' /lat/$F; git -C /lat diff --stat | tail -1; regs c3-strain-noinline
+          at b03860e; perl -pi -e 's/^void LISATDIonTheFly::get_tdi_Xf_single\(/__noinline__ void LISATDIonTheFly::get_tdi_Xf_single(/; s/^void LISATDIonTheFly::get_tdi_Xf_single_cached\(/__noinline__ void LISATDIonTheFly::get_tdi_Xf_single_cached(/' /lat/$F; regs c3-noinline
+          at b03860e; perl -0pi -e 's/#ifdef __CUDA_ARCH__\n    double sin_phase, cos_phase;\n    sincos\(phase, &sin_phase, &cos_phase\);\n#else\n(.*?)#endif\n/$1/s' /lat/$F; regs c3-sin-and-cos
+          at b03860e; perl -0pi -e 's/(CUDA_DEVICE\n)cmplx LISATDIonTheFly::get_strain/$1__noinline__ cmplx LISATDIonTheFly::get_strain/' /lat/$F; regs c3-strain-noinline
