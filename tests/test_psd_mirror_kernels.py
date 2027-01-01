@@ -111,9 +111,10 @@ class OffPathIdentityTest(_Base):
                 for k, v in got.items():
                     key = f"{hname}/{m_half and 'm' + str(m_half)}/{k}"
                     self.assertIn(key, g.files, key)
-                    # Compilers and processors differ in the last digits.
+                    # Compilers and processors differ in the last digits: seen up to 1.3e-13 of the
+                    # largest value, in an inner product of two channels that nearly cancels.
                     np.testing.assert_allclose(
-                        v, g[key], rtol=1e-12, atol=1e-13 * np.max(np.abs(g[key])),
+                        v, g[key], rtol=1e-12, atol=1e-12 * np.max(np.abs(g[key])),
                         err_msg=f"{key}: rebuilt OFF path != pre-mirror golden "
                                 "(recompilation changed the arithmetic)")
                     n_checked += 1
