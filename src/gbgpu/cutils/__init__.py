@@ -194,6 +194,28 @@ def _gb_methods_from_cgbgpu(_cgbgpu, *, gpu: bool):
 # --- concrete backends ---------------------------------------------------
 
 
+def _check_header_version(own, lat):
+    """Refuse a lisatools whose C++ headers are not those that this package was compiled with.
+
+    The two exchange C++ objects, so another layout would give wrong numbers or a crash. A module
+    without the number was built before there was one, and is not checked.
+
+    Args:
+        own (module): ``gbgpu_backend_<flavor>.cgbgpu``.
+        lat (module): ``lisatools_backend_<flavor>.pycppdetector``.
+
+    Raises:
+        BackendUnavailableException: If both have a number and they differ.
+    """
+    numbers = [getattr(m, "LISATOOLS_HEADER_ABI_VERSION", None) for m in (own, lat)]
+    if None not in numbers and numbers[0] != numbers[1]:
+        raise BackendUnavailableException(
+            "gbgpu was compiled with version {} of the C++ headers of lisatools, and the installed "
+            "lisatools has version {}. Install versions of gbgpu and lisaanalysistools that were "
+            "released together, or build gbgpu again.".format(*numbers)
+        )
+
+
 class GBGPUCpuBackend(CpuBackend, GBGPUBackend):
     """CPU backend backed by ``lisatools_backend_cpu.pycppdetector`` +
     ``gbgpu_backend_cpu.cgbgpu``.
@@ -242,6 +264,7 @@ class GBGPUCpuBackend(CpuBackend, GBGPUBackend):
             import lisatools_backend_cpu.pycppdetector
         except (ModuleNotFoundError, ImportError) as e:
             raise BackendUnavailableException("'cpu' backend could not be imported.") from e
+        _check_header_version(gbgpu_backend_cpu.cgbgpu, lisatools_backend_cpu.pycppdetector)
 
         numpy = GBGPUCpuBackend.check_numpy()
         return GBGPUBackendMethods(
@@ -279,6 +302,7 @@ def _make_cuda_loader(flavor):
             raise BackendUnavailableException(
                 f"'{flavor}' backend could not be imported."
             ) from e
+        _check_header_version(gb_mod, lat_mod)
 
         try:
             import cupy

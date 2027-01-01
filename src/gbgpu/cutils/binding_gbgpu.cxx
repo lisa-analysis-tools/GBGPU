@@ -1707,6 +1707,8 @@ NB_MODULE(cgbgpu, m) {
               "utils wrappers (gbgpu_utils) plus the "
               "GBTDIonTheFly + GBComputationGroup machinery carved out of "
               "lisa-on-gpu at Phase 3L.7 (2026-06-04).";
+    // compared with the one of lisatools when a backend is loaded
+    m.attr("LISATOOLS_HEADER_ABI_VERSION") = LISATOOLS_HEADER_ABI_VERSION;
     m.attr("TDI_XYZ") = TDI_XYZ;
     m.attr("TDI_AET") = TDI_AET;
     m.attr("TDI_AE") = TDI_AE;
