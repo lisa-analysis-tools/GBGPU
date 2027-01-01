@@ -58,7 +58,7 @@ class MessagesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "EqualArmlengthOrbits from lisatools.detector"):
             GBGPU(force_backend="cpu")
         data = np.zeros((2, 100), dtype=complex)
-        with self.assertRaisesRegex(ValueError, "INVERSE"):
+        with self.assertRaisesRegex(ValueError, "inverse_psd"):
             self.gb.get_ll(self.source, data, np.ones((2, 100)))
 
     def test_years_in_place_of_seconds(self):
