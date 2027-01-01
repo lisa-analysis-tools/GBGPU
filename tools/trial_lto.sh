@@ -14,8 +14,17 @@ git config --global --add safe.directory '*'
 declare -A DIR=([GBT]=GPUBackendTools [LISATOOLS]=lisa-analysis-tools [GBGPU]=GBGPU [BBHX]=BBHx)
 if [ "$PART" = gbgpu ]; then PACKAGES=GBGPU; else PACKAGES="GBT LISATOOLS BBHX"; fi
 
-# the state before the option ("before") or with it ("after"); headers and CMake functions are
-# installed, without compiled parts, because the other packages read them from there
+# gpubackendtools and lisatools are installed once, on the CPU: the other packages read their headers
+# and the CMake functions there
+LAPACK="-DGBT_LAPACKE_DETECT_WITH=PKGCONFIG -DGBT_LAPACKE_FETCH=OFF"
+for p in GBT LISATOOLS; do
+  pip -q install --no-build-isolation --no-deps -C cmake.define.${p}_WITH_GPU=OFF -C cmake.define.${p}_MARCH=x86-64-v2 \
+    -C cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG -C cmake.define.GBT_LAPACKE_FETCH=OFF \
+    /src/${DIR[$p]} > /out/pip.log 2>&1 || { tail -40 /out/pip.log; exit 1; }
+done
+FUNCTIONS=$(python -c 'import gpubackendtools as g, os; print(os.path.dirname(g.__file__))')/cutils/cmake_functions.cmake
+
+# the sources before the option ("before") or with it ("after")
 state() {
   for p in GBT LISATOOLS GBGPU BBHX; do
     d=/src/${DIR[$p]}
@@ -23,20 +32,16 @@ state() {
     c=$(git -C $d log --format=%H --grep="Build option ${p}_CUDA_LTO" -1)
     git -C $d checkout -q "$c~1"
   done
-  versions
-  for p in GBT LISATOOLS; do
-    pip -q install --no-build-isolation --force-reinstall --no-deps \
-      -C cmake.define.${p}_WITH_GPU=BARE /src/${DIR[$p]} > /out/pip.log 2>&1 || { tail -40 /out/pip.log; exit 1; }
-  done
+  cp /src/GPUBackendTools/src/gpubackendtools/cutils/cmake_functions.cmake "$FUNCTIONS"
+  for p in GBT LISATOOLS GBGPU BBHX; do echo "  $p $(git -C /src/${DIR[$p]} log -1 --format='%h %s')"; done
 }
-versions() { for p in GBT LISATOOLS GBGPU BBHX; do echo "  $p $(git -C /src/${DIR[$p]} log -1 --format='%h %s')"; done; }
 
 configure() {  # package, folder, further options
   local p=$1 b=$2; shift 2
   rm -rf "$b"
   cmake -G Ninja -S /src/${DIR[$p]} -B "$b" -DCMAKE_BUILD_TYPE=Release -DSKBUILD_PROJECT_VERSION=1.0 \
     -DSKBUILD_STATE=wheel -DPYTHON_EXECUTABLE=/venv/bin/python -DPython_EXECUTABLE=/venv/bin/python \
-    -DPython_FIND_VIRTUALENV=ONLY -D${p}_WITH_GPU=ONLY -D${p}_MARCH=x86-64-v2 "$@"
+    -DPython_FIND_VIRTUALENV=ONLY -D${p}_WITH_GPU=ONLY -D${p}_MARCH=x86-64-v2 $LAPACK "$@"
 }
 
 echo "==== 1. the commands without the option"
@@ -72,8 +77,6 @@ echo "==== 3. builds"
 build() {  # package, variant, options
   local p=$1 v=$2; shift 2
   configure $p /b/$p-$v "$@" > /out/configure_$p-$v.log 2>&1 || { tail -40 /out/configure_$p-$v.log; exit 1; }
-  # LAPACK is the same in every variant: not in the time
-  ninja -C /b/$p-$v -t targets all | grep -o '^lapacke\?: phony' | cut -d: -f1 | sort -u | xargs -r ninja -C /b/$p-$v > /out/lapack.log 2>&1 || true
   ninja -C /b/$p-$v -t commands > /out/commands_$p-$v.txt
   local t0=$SECONDS
   ninja -C /b/$p-$v -v > /out/build_$p-$v.log 2>&1 || { grep -nE "error|fatal|Error" /out/build_$p-$v.log | cut -c1-400 | head -30; echo "RESULT $p $v: BUILD FAILED"; return 1; }
