@@ -6253,7 +6253,11 @@ void gb_signal_het_v5_score_one_source(
     cmplx d_h_raw(0.0, 0.0);
     cmplx h_h_raw(0.0, 0.0);
 
-    const int n_dh = nchannels * M * N_sparse_t;
+    // The collapsed and the sym layout need r and dr of all channels at a pixel for <h|h>:
+    // they add <d|h> there, so that r and dr are formed once.
+    const size_t a_stride = (size_t) W_slab * N_sparse_t;
+    const bool dh_with_hh = (tdi_type == 0) && (stash_collapsed || stash_sym);
+    const int n_dh = dh_with_hh ? 0 : nchannels * M * N_sparse_t;
     for (int idx = THREAD_START_X; idx < n_dh; idx += BLOCK_INCR_X)
     {
         const int c  = idx / (M * N_sparse_t);
@@ -6301,6 +6305,9 @@ void gb_signal_het_v5_score_one_source(
                                   rpix_re + (size_t) c * N_sparse_t,
                                   rpix_im + (size_t) c * N_sparse_t,
                                   b, N_sparse_t, Dn, &r, &dr);
+                const size_t coef_i = ((size_t) data_idx * nchannels + c) * a_stride
+                                      + (size_t) m_local * N_sparse_t + b;
+                d_h_raw += A0_all[coef_i] * r + A1_all[coef_i] * dr;
                 X0 += (gcmplx::conj(r) * r).real();
                 X1 += gcmplx::conj(r) * dr;
                 X2 += (gcmplx::conj(dr) * dr).real();
@@ -6346,11 +6353,15 @@ void gb_signal_het_v5_score_one_source(
             const int m_local = m_active[im];
             if (m_local < 0) continue;      // off-window: moments = 0
             cmplx r[3], dr[3];
-            for (int c = 0; c < 3; ++c)
+            for (int c = 0; c < 3; ++c) {
                 gb_sighet_v5_r_dr(mask_sh + (size_t) (c * M + im) * nwords,
                                   rpix_re + (size_t) c * N_sparse_t,
                                   rpix_im + (size_t) c * N_sparse_t,
                                   b, N_sparse_t, Dn, &r[c], &dr[c]);
+                const size_t coef_i = ((size_t) data_idx * nchannels + c) * a_stride
+                                      + (size_t) m_local * N_sparse_t + b;
+                d_h_raw += A0_all[coef_i] * r[c] + A1_all[coef_i] * dr[c];
+            }
             const size_t base = (size_t) data_idx * 9 * blk
                                 + (size_t) m_local * N_sparse_t + b;
             for (int p = 0; p < 3; ++p)
@@ -6812,12 +6823,15 @@ static inline size_t gb_sighet_fstat_shared_bytes(
 // (P1 carries the complex c1 cross moment, so its two orderings take P1 and conj(P1);
 // P0 / P2 are real), and the anomalous
 //   Kn = sum Q0 r_i r_j + Q1 (r_i dr_j + dr_i r_j) + Q2 dr_i dr_j.
+// The data side N_i = Re sum alpha_i (A0 r_i + A1 dr_i) is added in the same pass: r and dr
+// are formed once.
 // NS = node-stage count (2 folded, 4 the self-check), a template parameter so the
 // per-pixel arrays are register-resident.
 template <int NS>
 CUDA_DEVICE
 static void gb_fstat_sym_fold(
-    double *M_partial,
+    double *N_partial, double *M_partial,
+    const cmplx *A0_all, const cmplx *A1_all,
     const cmplx *B0_all, const cmplx *B1_all, const cmplx *B0nc_all, const cmplx *B1nc_all,
     const unsigned long long *mask_sh, const double *rpix_all, size_t stage_stride,
     int nchannels, int M, int N_sparse_t, int nwords, double Dn,
@@ -6845,6 +6859,24 @@ static void gb_fstat_sym_fold(
                                   rp + (size_t) nchannels * N_sparse_t
                                      + (size_t) c * N_sparse_t,
                                   b, N_sparse_t, Dn, &rr[st][c], &dd[st][c]);
+        }
+#pragma unroll
+        for (int c = 0; c < 3; ++c) {
+            const size_t coef_i = ((size_t) data_idx * nchannels + c) * blk
+                                  + (size_t) m_local * N_sparse_t + b;
+            const cmplx a0 = A0_all[coef_i], a1 = A1_all[coef_i];
+            if (NS == 2) {
+                // alpha = {+1, -1, +i, -i} on the stages {0, 1, 0, 1}: exact component picks
+                const cmplx f0 = a0 * rr[0][c] + a1 * dd[0][c];
+                const cmplx f1 = a0 * rr[1][c] + a1 * dd[1][c];
+                N_partial[0] += f0.real();
+                N_partial[1] -= f1.real();
+                N_partial[2] -= f0.imag();
+                N_partial[3] += f1.imag();
+            } else {
+                for (int fi = 0; fi < GB_FSTAT_N_FILTERS; ++fi)
+                    N_partial[fi] += (alpha[fi] * (a0 * rr[s_of[fi]][c] + a1 * dd[s_of[fi]][c])).real();
+            }
         }
         const size_t base = (size_t) data_idx * 9 * blk
                             + (size_t) m_local * N_sparse_t + b;
@@ -7399,7 +7431,8 @@ void gb_signal_het_fstat_score_one_source(
     for (int k = 0; k < GB_FSTAT_N_FILTERS; ++k) N_partial[k] = 0.0;
     for (int k = 0; k < GB_FSTAT_N_M_UPPER;  ++k) M_partial[k] = 0.0;
 
-    const int n_dh = nchannels * M * N_sparse_t;
+    // (the sym fold adds N itself, see gb_fstat_sym_fold)
+    const int n_dh = (tdi_type == 0 && fs_sym) ? 0 : nchannels * M * N_sparse_t;
     for (int idx = THREAD_START_X; idx < n_dh; idx += BLOCK_INCR_X)
     {
         const int c  = idx / (M * N_sparse_t);
@@ -7442,12 +7475,14 @@ void gb_signal_het_fstat_score_one_source(
         // CARRIER SYM stash: see gb_fstat_sym_fold (templated on the stage count
         // so the per-pixel r / dr / Gram-core arrays stay in registers).
         if (n_stages == 2)
-            gb_fstat_sym_fold<2>(M_partial, B0_all, B1_all, B0nc_all, B1nc_all, mask_sh,
+            gb_fstat_sym_fold<2>(N_partial, M_partial, A0_all, A1_all,
+                                 B0_all, B1_all, B0nc_all, B1nc_all, mask_sh,
                                  rpix_all, stage_stride, nchannels, M, N_sparse_t, nwords,
                                  Dn, m_active, w0, data_idx, W_slab, project_real,
                                  s_of, alpha);
         else
-            gb_fstat_sym_fold<4>(M_partial, B0_all, B1_all, B0nc_all, B1nc_all, mask_sh,
+            gb_fstat_sym_fold<4>(N_partial, M_partial, A0_all, A1_all,
+                                 B0_all, B1_all, B0nc_all, B1nc_all, mask_sh,
                                  rpix_all, stage_stride, nchannels, M, N_sparse_t, nwords,
                                  Dn, m_active, w0, data_idx, W_slab, project_real,
                                  s_of, alpha);
