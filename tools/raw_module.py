@@ -7,6 +7,7 @@ device code only, so this file copies the sources into a folder and leaves out w
 * the other kernels of the module,
 * the headers of the C++ library, which NVRTC does not have (empty stand-ins).
 
+What is left has to be compiled with `-default-device`: some declarations in the classes have no mark.
 In the sources the same could be done with `#ifndef __CUDACC_RTC__`.
 
     python raw_module.py FOLDER GBT/cutils LAT/cutils GBGPU/cutils      write them into FOLDER, to look at them
@@ -20,6 +21,10 @@ MARKS = re.compile(r"\bCUDA_(DEVICE|KERNEL|CALLABLE_MEMBER)\b|__device__|__globa
 # what the sources include from the C++ library and from LAPACK / cuSPARSE; the device code uses none of it
 EMPTY = ["algorithm", "complex", "cstddef", "cstdint", "cstdio", "cstdlib", "iostream", "sstream", "stdexcept",
          "stdio.h", "string", "vector", "cmath"]
+# of CUB the device code needs these two; the header for all of it has host functions
+CUB = "#pragma once\n#include <cub/block/block_reduce.cuh>\n#include <cub/block/block_scan.cuh>\n"
+# older versions of CUB include the header of the CUDA runtime, which is for the host
+RUNTIME = "#pragma once\ntypedef int cudaError_t;\n#define cudaSuccess 0\n"
 MATH = """#pragma once
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -104,6 +109,9 @@ def write_sources(folder, cutils):
     for name in EMPTY:
         (folder / name).write_text("")
     (folder / "math.h").write_text(MATH)
+    (folder / "cub").mkdir(exist_ok=True)
+    (folder / "cub" / "cub.cuh").write_text(CUB)
+    (folder / "cuda_runtime_api.h").write_text(RUNTIME)
     source = ('#include <math.h>\n#include "Detector.cu"\n#undef NUM_THREADS\n#include "lat_tdi_on_the_fly.cu"\n'
               + device_part(main, names))
     (folder / "kernel.cu").write_text(source)
