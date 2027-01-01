@@ -35,13 +35,13 @@ jobs:
           set -euo pipefail
           export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$CUDA/bin:$PATH CC=gcc CXX=g++ LD_LIBRARY_PATH=$CUDA/lib64
           mkdir -p /src
-          for r in "GPUBackendTools device-lto" "lisa-analysis-tools trial-lto-fewer" "GBGPU trial-device-lto"; do
+          for r in "GPUBackendTools device-lto" "lisa-analysis-tools trial-speed-fewer" "GBGPU trial-speed-fewer"; do
             set -- $r
-            for i in 1 2 3; do git clone -q --depth 10 -b $2 https://github.com/lisa-analysis-tools/$1.git /src/$1 && break; sleep 20; done
+            for i in 1 2 3; do git clone -q --depth 40 -b $2 https://github.com/lisa-analysis-tools/$1.git /src/$1 && break; sleep 20; done
           done
-          mv /src/lisa-analysis-tools /src/lisatools-fewer
-          git clone -q /src/lisatools-fewer /src/lisatools
-          git -C /src/lisatools checkout -q "$(git -C /src/lisatools log --format=%H --grep='^Build option LISATOOLS_CUDA_LTO' -1)"
+          before() { mv /src/$1 /src/$2-fewer; git clone -q /src/$2-fewer /src/$2; git -C /src/$2 checkout -q "$(git -C /src/$2 log --format=%H --grep="$3" -1)"; git -C /src/$2 log -1 --oneline; }
+          before lisa-analysis-tools lisatools '^Build option LISATOOLS_CUDA_LTO'
+          before GBGPU gbgpu '^Trial: with the response of fewer evaluations'
           /opt/python/cp312-cp312/bin/python -m venv /base
           /base/bin/pip -q install numpy nanobind==2.12.0 scikit-build-core setuptools_scm cython h5py eryn lisaconstants==2.0.2 pyyaml requests \
             scipy jsonschema matplotlib nvidia-ml-py platformdirs pydantic rich tqdm wrapt multispline numba cupy-cuda${{ matrix.cuda.major }}x
@@ -68,11 +68,11 @@ jobs:
           into() { local n=$1 v; shift; for v in "$@"; do /env_$v/bin/python -m pip install -q --no-deps --ignore-installed /wheels/$n/*.whl; done; }
           build gbt now GPUBackendTools GBT; into gbt $VARIANTS
           for v in $VARIANTS; do
-            src=lisatools; o=; g=
+            new=; o=; g=
             case $v in *lto) o=LISATOOLS_CUDA_LTO=ON; g=GBGPU_CUDA_LTO=ON;; whole) g=GBGPU_CUDA_WHOLE=ON;; esac
-            case $v in fewer*) src=lisatools-fewer;; esac
-            if [ $v = whole ]; then into lisatools-now whole; else build lisatools-$v $v $src LISATOOLS $o; into lisatools-$v $v; fi
-            build gbgpu-$v $v GBGPU GBGPU $g; into gbgpu-$v $v
+            case $v in fewer*) new=-fewer;; esac
+            if [ $v = whole ]; then into lisatools-now whole; else build lisatools-$v $v lisatools$new LISATOOLS $o; into lisatools-$v $v; fi
+            build gbgpu-$v $v gbgpu$new GBGPU $g; into gbgpu-$v $v
             /env_$v/bin/python -c "
           import gpubackendtools, lisatools, gbgpu, importlib
           c = 'cuda${{ matrix.cuda.major }}x'
