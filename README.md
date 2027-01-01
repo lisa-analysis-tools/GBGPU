@@ -1,7 +1,7 @@
 # GBGPU
 
 [![Doc badge](https://img.shields.io/badge/Docs-master-brightgreen)](https://lisa-analysis-tools.github.io/GBGPU/)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.17138723.svg)](https://doi.org/10.5281/zenodo.17138723)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.6500433.svg)](https://doi.org/10.5281/zenodo.6500433)
 
 `GBGPU` computes gravitational waveforms and LISA likelihoods of Galactic binaries on CPUs and NVIDIA GPUs. It is the Galactic-binary package of LISA Analysis Tools, built on [LISAanalysistools](https://github.com/lisa-analysis-tools/lisa-analysis-tools) (`lisatools`: orbits, TDI, domains, the chunked-heterodyne base) and `gpubackendtools` (backend machinery). It holds two stacks:
 
@@ -10,7 +10,7 @@
 
 `gbgpu.jax` holds JAX versions of the kernels (validation and autograd; there is no JAX backend).
 
-See the [documentation](https://lisa-analysis-tools.github.io/GBGPU/) for more details. This code was designed for [arXiv:2205.03461](https://arxiv.org/abs/2205.03461). If you use any part of this code, please cite [arXiv:2205.03461](https://arxiv.org/abs/2205.03461), its [Zenodo page](https://zenodo.org/records/16999246), [arXiv:0704.1808](https://arxiv.org/abs/0704.1808), and [arXiv:1806.00500](https://arxiv.org/abs/1806.00500).
+See the [documentation](https://lisa-analysis-tools.github.io/GBGPU/) for more details. This code was designed for [arXiv:2205.03461](https://arxiv.org/abs/2205.03461). If you use any part of this code, please cite [arXiv:2205.03461](https://arxiv.org/abs/2205.03461), its [Zenodo page](https://doi.org/10.5281/zenodo.6500433), [arXiv:0704.1808](https://arxiv.org/abs/0704.1808), and [arXiv:1806.00500](https://arxiv.org/abs/1806.00500).
 
 To install the latest release of `gbgpu` using `pip`, simply run:
 
@@ -211,5 +211,5 @@ This project is licensed under the Apache License - see the [LICENSE](https://gi
 
 ## Citation
 
-Please make sure to cite GBGPU papers and the GBGPU software on [Zenodo](https://zenodo.org/records/17138723).
+Please make sure to cite GBGPU papers and the GBGPU software on [Zenodo](https://doi.org/10.5281/zenodo.6500433).
 There are other papers that require citation based on the classes used: the `citation` property of `GBGPU` and `GBGPUThirdBody` returns the BibTeX entries of the GBGPU Zenodo record, the slow part on a carrier ([arXiv:0704.1808](https://arxiv.org/abs/0704.1808)) and the third-body waveform ([arXiv:1806.00500](https://arxiv.org/abs/1806.00500)).
