@@ -91,10 +91,12 @@ def device_part(text, names):
     return "".join(out) + text[done:]
 
 
-def write_sources(folder, cutils):
+def write_sources(folder, cutils, direct=False):
     """Write the device code into `folder` and return the text for cupy.RawModule.
 
     cutils: the folders `cutils` of GPUBackendTools, lisatools and GBGPU, in this order.
+    direct: call the amplitude and phase of the galactic binary by name. In the packages they are
+    virtual methods, and no way of compiling turns these calls into ordinary ones.
     """
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
@@ -107,17 +109,22 @@ def write_sources(folder, cutils):
     main = read(Path(cutils[-1]) / "gb_tdi_on_the_fly.cu")
     main = main[:main.index("void gb_run_wave_tdi_wrap(")]       # nothing below is needed
     names = device_names([*texts.values(), main])
+    if direct:
+        key = "lat_tdi_on_the_fly.cu"
+        texts[key], n = re.subn(r"= (get_(?:amp|phase)\()", r"= static_cast<GBTDIonTheFly *>(this)->GBTDIonTheFly::\1", texts[key])
+        assert n == 3, "the calls of get_amp and get_phase have changed"
     for name, text in texts.items():
         (folder / name).write_text(device_part(text, names))
     for name in EMPTY:
         (folder / name).write_text("")
     (folder / "math.h").write_text(MATH)
     (folder / "cub_blocks.h").write_text(CUB)
-    source = ('#include <math.h>\n#include "Detector.cu"\n#undef NUM_THREADS\n#include "lat_tdi_on_the_fly.cu"\n'
+    source = ('#include <math.h>\n#include "Detector.cu"\n#undef NUM_THREADS\n#include "gb_tdi_on_the_fly.hh"\n'
+              '#include "lat_tdi_on_the_fly.cu"\n'
               + device_part(main, names))
     (folder / "kernel.cu").write_text(source)
     return source
 
 
 if __name__ == "__main__":
-    write_sources(sys.argv[1], sys.argv[2:])
+    write_sources(sys.argv[1], sys.argv[2:5], direct="direct" in sys.argv)

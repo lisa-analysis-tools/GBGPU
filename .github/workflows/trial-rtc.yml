@@ -38,15 +38,18 @@ jobs:
       - name: Compile
         run: |
           PY=/opt/python/cp312-cp312/bin/python
-          $PY /src/GBGPU/tools/raw_module.py /rtc /src/GPUBackendTools/src/gpubackendtools/cutils /src/lisa-analysis-tools/src/lisatools/cutils /src/GBGPU/src/gbgpu/cutils
+          for d in virtual direct; do
+          $PY /src/GBGPU/tools/raw_module.py /rtc-$d /src/GPUBackendTools/src/gpubackendtools/cutils /src/lisa-analysis-tools/src/lisatools/cutils /src/GBGPU/src/gbgpu/cutils $d
+          done
           CUB=/cupy/cupy/_core/include/cupy/_cccl; ls $CUB
           export LD_LIBRARY_PATH=$(dirname "$(find /nvrtc -name 'libnvrtc.so.*' | head -1)")
           mkdir -p /out; ok=0
-          for a in 80 90; do
-            $PY /src/GBGPU/tools/rtc_trial.py "$(find /nvrtc -name 'libnvrtc.so.*' | head -1)" /rtc /out/raw-$a.cubin $a $CUB/cub $CUB/thrust $CUB/libcudacxx || ok=1
-            [ -f /out/raw-$a.cubin ] && $CUDA/bin/cuobjdump -sass /out/raw-$a.cubin > /out/raw-$a.sass
-            [ -f /out/raw-$a.sass ] && $PY /src/GBGPU/tools/sass_table.py /out/raw-$a.sass
-          done
+          for d in virtual direct; do for a in 80 90; do
+            echo "===== $d"
+            $PY /src/GBGPU/tools/rtc_trial.py "$(find /nvrtc -name 'libnvrtc.so.*' | head -1)" /rtc-$d /out/raw-$d-$a.cubin $a $CUB/cub $CUB/thrust $CUB/libcudacxx || ok=1
+            [ -f /out/raw-$d-$a.cubin ] && $CUDA/bin/cuobjdump -sass /out/raw-$d-$a.cubin > /out/raw-$d-$a.sass
+            [ -f /out/raw-$d-$a.sass ] && $PY /src/GBGPU/tools/sass_table.py /out/raw-$d-$a.sass
+          done; done
           exit $ok
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -54,4 +57,5 @@ jobs:
           name: raw-module-cuda${{ matrix.cuda.major }}
           path: |
             /out
-            /rtc
+            /rtc-virtual
+            /rtc-direct
