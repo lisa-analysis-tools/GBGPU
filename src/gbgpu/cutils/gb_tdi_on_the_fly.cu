@@ -8078,7 +8078,15 @@ static void gb_lookup_score_one_source(const GBLookupArgs &a, GBTDIonTheFly *tof
     CUDA_SYNC_THREADS;
 
     // ---- node stage: response at the control points -> splines --------------
-    tof->get_tdi_raw(tdi_cp, phi_un, params_here, t_cp, n, bin_i, nch);
+    if (cref)       // the carrier needs the reference phase only, not the response
+    {
+        for (int i = THREAD_START_X; i < n; i += BLOCK_INCR_X)
+            phi_un[i] = tof->get_phase_ref(t_cp[i], params_here, bin_i);
+    }
+    else
+    {
+        tof->get_tdi_raw(tdi_cp, phi_un, params_here, t_cp, n, bin_i, nch);
+    }
     CUDA_SYNC_THREADS;
     const double f0 = params_here[tof->f0_index];
     const double two_pi_f0 = 2.0 * M_PI * f0;
