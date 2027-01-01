@@ -3,9 +3,8 @@
 The GB-physics package of LISA Analysis Tools, built on ``lisatools`` (orbits, TDI, domains,
 the chunked-heterodyne base) and ``gpubackendtools`` (backend machinery). Main entry points:
 
-* :class:`gbgpu.gbgpu.GBGPU`: FastGB frequency-domain waveforms
-  (:meth:`~gbgpu.gbgpu.GBGPUBase.run_wave`) and the legacy FD likelihood / global-template
-  kernels;
+* :class:`gbgpu.gbgpu.GBGPU`: frequency-domain waveforms
+  (:meth:`~gbgpu.gbgpu.GBGPUBase.run_wave`), and FD likelihoods and global templates with them;
   :class:`gbgpu.thirdbody.GBGPUThirdBody` adds a third body.
 * :class:`gbgpu.gbcomps.GBWDMComputations`: the WDM-domain chunked-heterodyne GB likelihood
   of the global fit; :class:`gbgpu.gbcomps.GBFDComputations` its FD analog.
@@ -134,6 +133,7 @@ from gpubackendtools import get_backend as _get_backend
 from gpubackendtools import has_backend as _has_backend
 from gpubackendtools import get_first_backend as _get_first_backend
 from gpubackendtools.gpubackendtools import Backend
+from collections.abc import Sequence
 
 
 def get_backend(backend: str) -> Backend:
@@ -170,50 +170,59 @@ def get_backend(backend: str) -> Backend:
         return _get_backend(backend)
 
 
-def has_backend(backend: str) -> Backend:
-    """Test whether a GBGPU backend loads.
+def has_backend(backend: str) -> bool:
+    """Report whether a backend of this package can be loaded (``False`` when unavailable).
 
-    A name without ``"gbgpu_"`` is prefixed, then passed to
-    :func:`gpubackendtools.globals.has_backend` (loads it on first call).
+    The name is prefixed with ``"gbgpu_"`` (unless it already has it) and passed to
+    :func:`gpubackendtools.has_backend`, which tries to load the backend once and caches the
+    result.
+
+    Accepts the names that :func:`get_backend` accepts. ``"cuda"`` and ``"gpu"`` ask whether
+    any of the CUDA backends can be loaded.
 
     Args:
-        backend: A flavor (``"cpu"``, ``"cuda13x"``, ...) or a full ``"gbgpu_*"`` name. The
-            ``"cuda"`` / ``"gpu"`` aliases are NOT resolved here (``"gbgpu_cuda"`` is not a
-            registry name and raises ``ValueError``).
+        backend: Backend name, see above.
 
     Returns:
-        bool: ``True`` if the backend loaded (despite the ``Backend`` annotation).
+        bool: ``True`` when the backend's native modules (and ``cupy`` for CUDA) load.
 
     Raises:
-        ValueError: If the resolved name is not a registry name.
+        ValueError: When the name is not a registered backend.
+
+    Example:
+        >>> import gbgpu
+        >>> gbgpu.has_backend("cpu")
+        True
     """
-    __doc__ = _has_backend.__doc__
-    if "gbgpu_" not in backend:
-        return _has_backend("gbgpu_" + backend)
-    else:
-        return _has_backend(backend)
+    name = backend.removeprefix("gbgpu_")
+    if name in ("cuda", "gpu"):
+        return any(_has_backend(f"gbgpu_{cuda}") for cuda in ("cuda13x", "cuda12x", "cuda11x"))
+    return _has_backend(f"gbgpu_{name}")
 
-        
-def get_first_backend(backend: str) -> Backend:
-    """Intended: the first available GBGPU backend of a candidate list (does not work).
 
-    Prefixes ``"gbgpu_"`` and calls :func:`gpubackendtools.globals.get_first_backend`,
-    which expects a SEQUENCE of names. As written a string argument becomes one prefixed
-    string that is iterated character by character (``"g"`` is not a backend name), and a
-    list argument fails at the ``"gbgpu_" + backend`` concatenation (``TypeError``). Use
-    ``gpubackendtools.get_first_backend(["gbgpu_cuda13x", "gbgpu_cpu"])`` instead.
+def get_first_backend(backend: "str | Sequence[str]") -> Backend:
+    """Return the first loadable backend of a list of names.
 
     Args:
-        backend: Candidate name(s).
+        backend: Names in order of preference, e.g. ``["cuda12x", "cpu"]``, with or without
+            the prefix ``"gbgpu_"``; or one name.
 
     Returns:
-        Backend: Not reached for valid inputs (see above).
+        Backend: The first loadable backend.
+
+    Raises:
+        gpubackendtools.gpubackendtools.BackendAccessException: When none of the names can be
+            loaded.
+        ValueError: When a name is not a registered backend.
+
+    Example:
+        >>> import gbgpu
+        >>> gbgpu.get_first_backend(["cpu"]).name
+        'gbgpu_cpu'
     """
-    __doc__ = _get_first_backend.__doc__
-    if "gbgpu_" not in backend:
-        return _get_first_backend("gbgpu_" + backend)
-    else:
-        return _get_first_backend(backend)
+    names = [backend] if isinstance(backend, str) else backend
+    return _get_first_backend([f"gbgpu_{name.removeprefix('gbgpu_')}" for name in names])
+
 
 
 __all__ = [
@@ -227,10 +236,7 @@ __all__ = [
     # "trajectory",
     # "utils",
     # "waveform",
-    "get_logger",
-    "get_config",
-    "get_config_setter",
     "get_backend",
-    "get_file_manager",
+    "get_first_backend",
     "has_backend",
 ]

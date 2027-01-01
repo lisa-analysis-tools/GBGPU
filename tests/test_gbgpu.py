@@ -16,6 +16,7 @@ except (ImportError, ModuleNotFoundError) as e:
 
 from gbgpu.gbgpu import GBGPU
 from lisatools.utils.constants import *
+from lisatools.utils.utility import asnumpy
 
 import sys
 
@@ -28,7 +29,6 @@ class WaveformTest(unittest.TestCase):
         orbits = EqualArmlengthOrbits(use_gpu=gpu_available)
         orbits.configure(linear_interp_setup=True)
 
-        # TODO: improve this
         force_backend = "gpu" if gpu_available else "cpu"
         gb = GBGPU(orbits=orbits, force_backend=force_backend)
 
@@ -118,15 +118,8 @@ class WaveformTest(unittest.TestCase):
         freqs = np.fft.rfftfreq(length, dt)
         data_stream_length = len(freqs)
 
-        data = [
-            1e-24 * xp.ones(data_stream_length, dtype=np.complex128),
-            1e-24 * xp.ones(data_stream_length, dtype=np.complex128),
-        ]
-
-        noise_factor = [
-            xp.ones(data_stream_length, dtype=np.float64),
-            xp.ones(data_stream_length, dtype=np.float64),
-        ]
+        # one inverse noise weight per channel and frequency
+        noise_factor = xp.ones((2, data_stream_length), dtype=np.float64)
 
         A_inj, E_inj = gb.inject_signal(
             amp,
@@ -142,6 +135,7 @@ class WaveformTest(unittest.TestCase):
             dt=dt,
             T=Tobs,
         )
+        data = xp.asarray([A_inj, E_inj])
 
         params = np.array(
             [
@@ -157,6 +151,7 @@ class WaveformTest(unittest.TestCase):
             ]
         )
 
+        params = xp.asarray(params.T)  # one row per binary
         like = gb.get_ll(
             params,
             data,
@@ -164,13 +159,16 @@ class WaveformTest(unittest.TestCase):
             N=N,
             dt=dt,
             T=Tobs,
-            # GBGPU.get_ll asserts `data_length is not None` when each entry
-            # of `data`/`noise_factor` is 1D (the test passes flat
-            # data_stream_length arrays). Pass the actual length here.
-            data_length=data_stream_length,
         )
 
-        self.assertFalse(np.any(np.isnan(like)))
+        # The data are the template, and <d|d> is left out: the result is <h|h> / 2.
+        h_h = 4.0 / Tobs * float(xp.sum(xp.abs(data) ** 2))
+        np.testing.assert_allclose(asnumpy(like), 0.5 * h_h, rtol=1e-6)
+
+        # A list means one array per GPU, not one per channel.
+        with self.assertRaisesRegex(ValueError, "channels"):
+            gb.get_ll(params, list(data), list(noise_factor), N=N, dt=dt, T=Tobs,
+                      data_length=data_stream_length)
 
     def test_information_matrix(self):
         xp = cp if gpu_available else np
@@ -226,8 +224,13 @@ class WaveformTest(unittest.TestCase):
 
         inds = np.array([0, 1, 2, 4, 5, 6, 7, 8])
 
+        # one inverse noise weight per channel and frequency
+        psd = xp.ones(2 * data_stream_length, dtype=np.float64)
+
         info_matrix = gb.information_matrix(
-            params,
+            xp.asarray(params.T),
+            psd,
+            data_length=data_stream_length,
             easy_central_difference=False,
             eps=1e-9,
             inds=inds,
@@ -236,5 +239,16 @@ class WaveformTest(unittest.TestCase):
             T=Tobs,
         )
 
-        cov = np.linalg.pinv(info_matrix)
-        self.assertFalse(np.any(np.isnan(cov)))
+        info_matrix = asnumpy(info_matrix)
+        self.assertEqual(info_matrix.shape, (num_bin, len(inds), len(inds)))
+        np.testing.assert_allclose(
+            info_matrix, info_matrix.transpose(0, 2, 1), rtol=1e-10
+        )
+        self.assertTrue(np.all(np.diagonal(info_matrix, axis1=1, axis2=2) > 0.0))
+
+        # The template is linear in the amplitude: that element is <h|h> / amp^2.
+        A, E = gb.inject_signal(
+            amp, f0, fdot, fddot, phi0, iota, psi, lam, beta_sky, N=1024, dt=dt, T=Tobs
+        )
+        h_h = 4.0 / Tobs * float(xp.sum(xp.abs(A) ** 2 + xp.abs(E) ** 2))
+        np.testing.assert_allclose(info_matrix[:, 0, 0], h_h / amp**2, rtol=1e-6)

@@ -4,8 +4,8 @@ Re-exports every name of :mod:`lisatools.utils.constants` (``MSUN_SI``, ``G_SI``
 ``C_SI``, ``PC_SI``, ``YRSID_SI``, ``fstar``, ...; values from ``lisaconstants``), and
 provides:
 
-* :func:`get_N` -- waveform length ``N`` of the FastGB slow part (used by GBGPU's
-  ``run_wave`` and by the LAT global fit to size GB bands, e.g.
+* :func:`get_N` -- number of frequency bins that a signal needs (used by GBGPU's
+  ``run_wave``, which takes twice as many, and by the LAT global fit to size GB bands, e.g.
   ``gbbands.band_support_halfwidths`` and ``stock.erebor.gb.get_n_based_band_edges``);
 * :func:`get_fdot`, :func:`get_chirp_mass_from_f_fdot`, :func:`get_amplitude`,
   :func:`get_chirp_mass`, :func:`get_eta`, :func:`get_fGW` -- quadrupole GB relations
@@ -241,7 +241,7 @@ def get_chirp_mass_from_f_fdot(f, fdot):
 
 
 def get_N(amp, f0, Tobs, oversample=1):
-    """Determine sampling rate for slow part of FastGB waveform.
+    """Number of frequency bins of width ``1 / Tobs`` for the template of a binary.
 
     The base length is ``32 * mult`` with ``mult`` = 1 / 2 / 4 / 8 for ``Tobs`` up to
     1 / 2 / 4 / 8 years of ``YRSID_SI`` (8 beyond), raised to ``64 / 256 / 512 / 1024 * mult``
@@ -251,9 +251,9 @@ def get_N(amp, f0, Tobs, oversample=1):
     ``S_m = sqrt(S_X(f0)) / (4 sin^2(f0 / fstar))``, ``S_X`` the X-channel PSD of
     :class:`lisatools.sensitivity.X1TDISens` (default model; note that the code
     normalizes the square root of the PSD) -- louder sources get more points. The result
-    is multiplied by ``oversample`` and capped at 2048 (the CUDA kernels' maximum).
+    is multiplied by ``oversample`` and capped at 2048.
 
-    Called by GBGPU's ``run_wave`` when ``N`` is not given and by the LAT global fit to
+    Called by GBGPU's ``run_wave`` when ``N`` is not given (with ``oversample=2`` at least) and by the LAT global fit to
     size GB bands (``gbbands.band_support_halfwidths``, ``get_n_based_band_edges``).
 
     Args:
@@ -329,12 +329,11 @@ def get_N(amp, f0, Tobs, oversample=1):
     # adjust with oversample
     N_out = (N * oversample).astype(np.int32)
 
-    # cuda implementation relies on Nmax=2048
     Nmax = 2048
     N_out = np.minimum(N_out, Nmax)
 
-    if np.any(N_out) == 0:
-        breakpoint()
+    if N_out.size > 0 and not np.any(N_out):
+        raise ValueError("The length of every waveform is zero.")
 
     return N_out    
 

@@ -21,19 +21,20 @@ signal-heterodyne port) have all landed. Current layout (details in
   and `GBComputationGroup` with every modern kernel family: `gb_fd_*`,
   chunked-heterodyne `gb_wdm_het_*`, signal-heterodyne `gb_signal_het_*`
   (v2 ... v5 scorers, carrier reference, sig-het F-stat) and the direct-to-WDM
-  lookup `gb_lookup_*`. The legacy FastGB kernels are `gbgpu_utils.cu` and
-  `SharedMemoryGBGPU.cu`. There are no separate `GBSignalHet.*` /
+  lookup `gb_lookup_*`. `gbgpu_utils.cu` adds templates that exist already.
+  There are no separate `GBSignalHet.*` /
   `GBAbsoluteFD.*` / `binding_gbsignalhet.cxx` files.
 - **Bindings**: `binding_gbgpu.{hpp,cxx}` is a **nanobind** module
   (`NB_MODULE(cgbgpu, m)`; the "pybind11" wording in its comments predates the
   Phase 3M pybind11 -> nanobind migration). It exposes
-  `GBGPUComputationWrap{CPU,GPU}` (legacy kernels), `GBTDIonTheFlyWrap{CPU,GPU}`
+  `GBGPUComputationWrap{CPU,GPU}` (`gbgpu_utils`), `GBTDIonTheFlyWrap{CPU,GPU}`
   and `GBComputationGroupWrap{CPU,GPU}`, shipped as
   `gbgpu_backend_{cpu,cuda11x,cuda12x,cuda13x}.cgbgpu`. `pyproject.toml`
   pins `nanobind==2.12.0` in `build-system.requires` (sprint-wide ABI pin).
   Cython is fully retired (no `.pyx`; the old rules are commented out in
   `cutils/CMakeLists.txt`).
-- **Python**: `gbgpu.py` (`GBGPUBase` / `GBGPU`, FastGB), `thirdbody.py`,
+- **Python**: `gbgpu.py` (`GBGPUBase` / `GBGPU`: `xp` code on LAT's Python
+  `GBTDIonTheFly` + `utils/transform.py`, no kernels of its own), `thirdbody.py`,
   `gbcomps.py` (`GBWDMComputations`, a thin subclass of LAT
   `chunked_het.WDMComputationsBase`; `GBFDComputations`),
   `gbsignalhetcomputations.py` (`GBSignalHetComputations`; production path
@@ -62,22 +63,19 @@ drives it. The `GBGPU` object the recipe builds is a container on the WDM path;
 The user-facing write-up is `docs/source/user/likelihood_path.rst`.
 
 **API traps to remember.**
-- Pass `force_backend` explicitly. `None` is broken for `GBGPU`,
-  `GBGPUThirdBody` and the `GBSignalHetComputations` constructor: their
-  `supported_backends` return bare flavors, which resolve to a `gbt_*`
-  backend without the GB wraps.
+- `force_backend=None` is broken for the `GBSignalHetComputations`
+  constructor: its `supported_backends` returns bare flavors, which resolve to
+  a `gbt_*` backend without the GB wraps. Pass a flavor.
 - `GBGPU(...)` requires `orbits` (`None` raises `ValueError`).
 - The `GBSignalHetComputations` constructor is CPU only (`"cpu"`); CUDA goes
   through `for_band_engine`, which inherits the delegate's backend.
-- `GBGPU.get_chi_sqared`, `hessian_wdm`, `utils/config.py` and
-  `utils/citations.py` are broken / dead (TODO-tagged, excluded from the API
-  docs); `gbgpu.__all__` lists names that do not exist.
-- `examples/GBGPU_tutorial.ipynb` (copied into `docs/source/` by `conf.py`)
-  still builds `GBGPU` without `orbits` and calls `information_matrix` with an
-  outdated signature; `examples/fast_likelihood_tutorial.ipynb` still calls
-  `GBSignalHetComputations` "on the roadmap". `tests/test_gbgpu.py` /
-  `tests/test_thirdbody.py` use the retired `EqualArmlengthOrbits(use_gpu=...)`
-  kwarg. Notebooks and tests are stale on dev.
+- `hessian_wdm` raises on every backend (excluded from the API docs); it is kept for
+  the gradient move that is planned.
+- `examples/GBGPU_tutorial.ipynb` (copied into `docs/source/` by `conf.py`) is
+  stored with its outputs; `tests/test_tutorial.py` runs its cells. Run it again
+  and store it when an interface that it uses changes.
+- `tests/test_gbgpu.py` and `tests/test_thirdbody.py` pass `use_gpu=...` to
+  `EqualArmlengthOrbits`, which takes it and ignores it.
 
 **Build infrastructure:**
 - GBGPU's CMakeLists consumes LAT's `Detector.cu`, `Detector.hpp`, `global.hpp`
@@ -113,37 +111,8 @@ The user-facing write-up is `docs/source/user/likelihood_path.rst`.
   available for execution on the device". No PTX entry is emitted, so future
   majors need an explicit value too. Note GPUBackendTools still defaults to
   `native` and carries the same latent exposure.
-- **`GBGPU_WITH_SHAREDMEM` (CMake default `ON`, 2026-07-28)** — compiles the legacy
-  `SharedMemoryGBGPU.cu` kernel family into `cgbgpu`. It is 4k lines of
-  heavily-templated CUDA and the repo's **only** `#include <cufftdx.hpp>`, so
-  `-DGBGPU_WITH_SHAREDMEM=OFF` also removes the configure-time
-  `nvidia-mathdx` tarball download + extract + `find_package(mathdx)` — a
-  GPU configure with it OFF needs **no network access** and compiles
-  substantially faster. `LISAanalysistools/install.sh` builds the dev stack
-  with `OFF` by default (its `GBGPU_WITH_SHAREDMEM` variable).
-
-  ```sh
-  pip install -e . --config-settings=cmake.define.GBGPU_WITH_SHAREDMEM=OFF
-  ```
-
-  The seven `SharedMemory*_wrap` methods stay **bound** (identical Python
-  surface) but raise `RuntimeError` with a rebuild instruction — the guard is
-  `GBGPU_NO_SHAREDMEM` / `GBGPU_SHAREDMEM_UNAVAILABLE` in `binding_gbgpu.hpp`.
-  Unaffected: `GBTDIonTheFly`, the chunked-heterodyne kernels, the
-  signal-heterodyne (`gb_signal_het_*`) and lookup families, the gbgpu_utils
-  `fill_global` (`GBGPU.fill_global_template`) and the Python path of
-  `GBGPU.run_wave` / `information_matrix` — i.e. an OFF build fully supports
-  the WDM global fits (sig-het in-model, F-stat grid births through the
-  sig-het / chunked F-stat) and their parity gates.
-
-  **Still needs ON:** the legacy FD methods `GBGPU.get_ll`, `get_fstat_ll`,
-  `swap_likelihood_difference`, `generate_global_template` and the
-  `use_c_implementation=True` paths. LAT callers: FD-basis code only
-  (`gbspecialstretch.para_log_like`, which refuses non-FD bases since the
-  2026-08-12 ruling; the FD branch of `recipe.py`; `gathergalaxy`;
-  `sources/gb/waveform.GBXYZTDIWaveform`). Synthetic GB injections
-  (`stock/erebor/injections.py`) moved to `GBFDComputations` in 2026-08 and no
-  longer need it.
+- **The old FastGB kernels (`SharedMemoryGBGPU.cu`) and cuFFTDx are gone (2.0).** A build needs no
+  network access. The CMake option `GBGPU_WITH_SHAREDMEM` has no effect.
 
 **Single-registrant rule (LISA Analysis Tools–wide)**: GBGPU's binding TUs MUST NOT
 register `OrbitsWrap`, `LISAResponseWrap`, `TDIConfigWrap`, or

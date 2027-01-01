@@ -18,9 +18,7 @@ package-level helpers below prefix ``gbgpu_`` to a bare flavor.
 
 .. autofunction:: gbgpu.has_backend
 
-``gbgpu.get_first_backend`` does not work as written (a string is iterated character by
-character, a list fails at the prefixing); use
-``gpubackendtools.get_first_backend(["gbgpu_cuda13x", "gbgpu_cpu"])`` instead.
+.. autofunction:: gbgpu.get_first_backend
 
 Build helpers
 -------------

@@ -51,6 +51,7 @@ spacing, see :class:`GBLookupComputations`). Parameters are the physical ICRS ro
 from __future__ import annotations
 
 import os
+import weakref
 
 import numpy as np
 
@@ -657,6 +658,9 @@ class GBLookupWDMComputations(_gbwdm_base()):
         self._lookup = GBLookupComputations(self, lookup_table, n_nodes=lookup_n_nodes,
                                             num_m_layers=lookup_num_m_layers,
                                             k_coarse=lookup_k_coarse)
+        # A weak reference back: two objects that hold each other are freed only by the
+        # garbage collector, and this one owns the orbit tables (up to gigabytes).
+        self._lookup.chunked = weakref.proxy(self)
         self.lookup_fill = bool(lookup_fill)
 
     def fill_global_wdm(self, params, templates, *args, **kwargs):
@@ -709,10 +713,11 @@ class GBLookupWDMComputations(_gbwdm_base()):
         """
         if convert_to_ra_dec is None:
             convert_to_ra_dec = bool(getattr(self, "convert_to_ra_dec", False))
-        x = self.xp.asarray(self.xp.atleast_2d(params), dtype=float).copy()
+        x = self.xp.asarray(self.xp.atleast_2d(params), dtype=float)
         if convert_to_ra_dec:
             from lisatools.response.directresponse import ecliptic_to_icrs
 
+            x = x.copy()
             lam, beta = ecliptic_to_icrs(x[:, -2].copy(), x[:, -1].copy())
             x[:, -2], x[:, -1] = lam, beta
         wdm_holder = self._as_wdm_holder(wdm_holder)

@@ -61,7 +61,7 @@ def _copy_into(buf, value):
     buf[...] = arr
 
 
-# TODO check: keep/remove/document -- no gbgpu_jax backend; only user: LAT dev script gb_wdm_het.py
+# For the JAX backend, which is not registered yet: see docs/source/general/todos.rst
 class GBComputationGroupWrapJAX:
     """Pure-Python analog of the C++ ``GBComputationGroupWrap``.
 
