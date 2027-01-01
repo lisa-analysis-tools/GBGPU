@@ -6065,11 +6065,10 @@ void gb_signal_het_v5_score_one_source(
         t_knots[k] = t_start + (double) k * dt_knot;
     CUDA_SYNC_THREADS;
 
-    for (int idx = THREAD_START_X; idx < nchannels * n_knots;
-         idx += BLOCK_INCR_X)
+    // The rotation is the same in every channel. With Re / Im its sine and cosine are
+    // evaluated once for each knot.
+    for (int k = THREAD_START_X; k < n_knots; k += BLOCK_INCR_X)
     {
-        const int    c   = idx / n_knots;
-        const int    k   = idx % n_knots;
         const double t   = t_knots[k];
         const double tau = t - t_start;
         int seg = (int) (tau / dt_node);
@@ -6077,30 +6076,33 @@ void gb_signal_het_v5_score_one_source(
         if (seg > n_nodes - 2) seg = n_nodes - 2;
         const double dx  = t - t_nodes[seg];
         const double dx2 = dx * dx;
-        const size_t o   = (size_t) c * n_nodes + seg;
-        const double lA  = dlnA[o] + cA1[o] * dx + cA2[o] * dx2
-                         + cA3[o] * dx2 * dx;
-        if (ratio_reim) {
-            // lA / im are Re / Im of the derotated ratio; restore derot.
-            const double im  = dphi[o] + cP1[o] * dx + cP2[o] * dx2
-                             + cP3[o] * dx2 * dx;
-            const double drt = TWO_PI * (df0 * tau + 0.5 * dfdot * tau * tau);
-            double sd, cd;
-            gb_sincos(drt, &sd, &cd);
-            rk_re[(size_t) c * n_knots + k] = lA * cd - im * sd;
-            rk_im[(size_t) c * n_knots + k] = lA * sd + im * cd;
-        } else {
-            // (expression kept verbatim: the log-polar path stays
-            // bit-identical to v4)
-            const double ph  = dphi[o] + cP1[o] * dx + cP2[o] * dx2
-                             + cP3[o] * dx2 * dx
-                             + TWO_PI * (df0 * tau + 0.5 * dfdot * tau * tau);
-            // NOTE: direct cos/sin, never gcmplx::polar (signed-rho NaN trap).
-            const double amp = exp(lA);
-            double sph, cph;
-            gb_sincos(ph, &sph, &cph);
-            rk_re[(size_t) c * n_knots + k] = amp * cph;
-            rk_im[(size_t) c * n_knots + k] = amp * sph;
+        const double drt = TWO_PI * (df0 * tau + 0.5 * dfdot * tau * tau);
+        double sd = 0.0, cd = 1.0;
+        if (ratio_reim) gb_sincos(drt, &sd, &cd);
+        for (int c = 0; c < nchannels; ++c)
+        {
+            const size_t o   = (size_t) c * n_nodes + seg;
+            const double lA  = dlnA[o] + cA1[o] * dx + cA2[o] * dx2
+                             + cA3[o] * dx2 * dx;
+            if (ratio_reim) {
+                // lA / im are Re / Im of the derotated ratio; restore derot.
+                const double im  = dphi[o] + cP1[o] * dx + cP2[o] * dx2
+                                 + cP3[o] * dx2 * dx;
+                rk_re[(size_t) c * n_knots + k] = lA * cd - im * sd;
+                rk_im[(size_t) c * n_knots + k] = lA * sd + im * cd;
+            } else {
+                // (expression kept verbatim: the log-polar path stays
+                // bit-identical to v4)
+                const double ph  = dphi[o] + cP1[o] * dx + cP2[o] * dx2
+                                 + cP3[o] * dx2 * dx
+                                 + drt;
+                // NOTE: direct cos/sin, never gcmplx::polar (signed-rho NaN trap).
+                const double amp = exp(lA);
+                double sph, cph;
+                gb_sincos(ph, &sph, &cph);
+                rk_re[(size_t) c * n_knots + k] = amp * cph;
+                rk_im[(size_t) c * n_knots + k] = amp * sph;
+            }
         }
     }
     CUDA_SYNC_THREADS;
@@ -7262,11 +7264,8 @@ void gb_signal_het_fstat_score_one_source(
             t_knots[k] = t_start + (double) k * dt_knot;
         CUDA_SYNC_THREADS;
 
-        for (int idx = THREAD_START_X; idx < nchannels * n_knots;
-             idx += BLOCK_INCR_X)
+        for (int k = THREAD_START_X; k < n_knots; k += BLOCK_INCR_X)
         {
-            const int    c   = idx / n_knots;
-            const int    k   = idx % n_knots;
             const double t   = t_knots[k];
             const double tau = t - t_start;
             int seg = (int) (tau / dt_node);
@@ -7274,27 +7273,30 @@ void gb_signal_het_fstat_score_one_source(
             if (seg > n_nodes - 2) seg = n_nodes - 2;
             const double dx  = t - t_nodes[seg];
             const double dx2 = dx * dx;
-            const size_t o   = (size_t) c * n_nodes + seg;
-            const double lA  = dlnA[o] + cA1[o] * dx + cA2[o] * dx2
-                             + cA3[o] * dx2 * dx;
             const double dr_ = TWO_PI * (df0 * tau + 0.5 * dfdot * tau * tau);
-            const double ph  = dphi[o] + cP1[o] * dx + cP2[o] * dx2
-                             + cP3[o] * dx2 * dx
-                             + (fs_carrier ? 0.0 : dr_);
-            if (fs_carrier) {
-                // lA / ph are Re / Im of the derotated ratio: rotate back
-                double sr, cr;
-                gb_sincos(dr_, &sr, &cr);
-                rk_re[(size_t) c * n_knots + k] = lA * cr - ph * sr;
-                rk_im[(size_t) c * n_knots + k] = lA * sr + ph * cr;
-                continue;
+            double sr = 0.0, cr = 1.0;      // the same in every channel
+            if (fs_carrier) gb_sincos(dr_, &sr, &cr);
+            for (int c = 0; c < nchannels; ++c)
+            {
+                const size_t o   = (size_t) c * n_nodes + seg;
+                const double lA  = dlnA[o] + cA1[o] * dx + cA2[o] * dx2
+                                 + cA3[o] * dx2 * dx;
+                const double ph  = dphi[o] + cP1[o] * dx + cP2[o] * dx2
+                                 + cP3[o] * dx2 * dx
+                                 + (fs_carrier ? 0.0 : dr_);
+                if (fs_carrier) {
+                    // lA / ph are Re / Im of the derotated ratio: rotate back
+                    rk_re[(size_t) c * n_knots + k] = lA * cr - ph * sr;
+                    rk_im[(size_t) c * n_knots + k] = lA * sr + ph * cr;
+                    continue;
+                }
+                // NOTE: direct cos/sin, never gcmplx::polar (signed-rho NaN trap).
+                const double amp = exp(lA);
+                double sph, cph;
+                gb_sincos(ph, &sph, &cph);
+                rk_re[(size_t) c * n_knots + k] = amp * cph;
+                rk_im[(size_t) c * n_knots + k] = amp * sph;
             }
-            // NOTE: direct cos/sin, never gcmplx::polar (signed-rho NaN trap).
-            const double amp = exp(lA);
-            double sph, cph;
-            gb_sincos(ph, &sph, &cph);
-            rk_re[(size_t) c * n_knots + k] = amp * cph;
-            rk_im[(size_t) c * n_knots + k] = amp * sph;
         }
         CUDA_SYNC_THREADS;
 
