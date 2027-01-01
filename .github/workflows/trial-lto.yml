@@ -43,8 +43,10 @@ jobs:
           $CUDACXX --version; df -h / | tail -1; nproc; free -g | head -2
       - name: Sources
         run: |
-          for r in GPUBackendTools lisa-analysis-tools BBHx; do
-            git clone -q -b device-lto https://github.com/lisa-analysis-tools/$r.git /src/$r
+          # lisatools with the option and with the response of tdi-fewer-evaluations
+          for r in "GPUBackendTools device-lto" "lisa-analysis-tools trial-lto-fewer" "BBHx device-lto"; do
+            set -- $r
+            for i in 1 2 3; do git clone -q -b $2 https://github.com/lisa-analysis-tools/$1.git /src/$1 && break; sleep 20; done
           done
           git clone -q -b trial-device-lto https://github.com/lisa-analysis-tools/GBGPU.git /src/GBGPU
       - name: Trial
