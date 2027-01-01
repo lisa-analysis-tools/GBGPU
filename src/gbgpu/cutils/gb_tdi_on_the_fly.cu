@@ -3490,17 +3490,20 @@ void gb_signal_het_make_reference_kernel(
         // CPU convention: fold_d[j] = Xw[i] * twn(j * ind_min_t), then
         // acc = sum_j fold_d[j] * twn(j * n); natural-j prephase, no
         // (-1)^n. Summation over increasing j = increasing i.
+        // The prephase does not depend on n. From one j to the next the index
+        // j n modulo Nt grows by n: no division for each term.
+        for (int i = i_lo + THREAD_START_X; i <= i_hi; i += BLOCK_INCR_X)
+            Xw[i] = Xw[i] * tw[((long) (j_base + i) * (long) ind_min_t) % Nt];
+        CUDA_SYNC_THREADS;
         for (int n = THREAD_START_X; n < Nt_active; n += BLOCK_INCR_X)
         {
             cmplx acc(0.0, 0.0);
+            int a2 = (int) (((long) (j_base + i_lo) * (long) n) % Nt);
             for (int i = i_lo; i <= i_hi; ++i)
             {
-                const cmplx w = Xw[i];
-                if (w.real() == 0.0 && w.imag() == 0.0) continue;
-                const long j = (long) (j_base + i);
-                long a1 = (j * (long) ind_min_t) % Nt; if (a1 < 0) a1 += Nt;
-                long a2 = (j * (long) n) % Nt;         if (a2 < 0) a2 += Nt;
-                acc += w * tw[a1] * tw[a2];
+                acc += Xw[i] * tw[a2];
+                a2 += n;
+                if (a2 >= Nt) a2 -= Nt;
             }
             acc *= (1.0 / (double) Nt);
             const int    n_global = ind_min_t + n;
@@ -3805,8 +3808,17 @@ void GBComputationGroup::gb_signal_het_make_reference_wrap(
                 // folded bins only -- all other fold_d entries are exact zeros.
                 for (int n = 0; n < Nt_active; ++n) {
                     cmplx acc(0.0, 0.0), acc1(0.0, 0.0);
+                    // j n modulo Nt: between neighbours it grows by n
+                    int last = nz_j[0], a2 = (int) (((long) last * (long) n) % Nt);
                     for (int jj : nz_j) {
-                        const cmplx tw_n = twn((long) jj * (long) n);
+                        if (jj == last + 1) {
+                            a2 += n;
+                            if (a2 >= Nt) a2 -= Nt;
+                        } else if (jj != last) {
+                            a2 = (int) (((long) jj * (long) n) % Nt);
+                        }
+                        last = jj;
+                        const cmplx tw_n = tw[a2];
                         acc += fold_d[jj] * tw_n;
                         if (c1_dense_out != nullptr) acc1 += fold_d1[jj] * tw_n;
                     }
