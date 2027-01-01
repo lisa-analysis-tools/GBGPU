@@ -47,14 +47,17 @@ Example:
 
 import abc
 import contextlib
+import functools
 import warnings
 from typing import Dict, Optional
 
 import numpy as np
 
 from lisatools.detector import EqualArmlengthOrbits, L1Orbits, Orbits
+from lisatools.domains import FDSettings
 from lisatools.response.tdiconfig import TDIConfig
 from lisatools.response.tdionfly import GBTDIonTheFly, TDTDIonTheFly
+from lisatools.sensitivity import SensitivityMatrixBase
 from lisatools.utils.constants import AU_SI, C_SI, YRSID_SI
 from lisatools.utils.utility import asnumpy
 
@@ -113,6 +116,26 @@ def _no_effect(use_c_implementation):
             DeprecationWarning,
             stacklevel=3,
         )
+
+
+def _noise_was_psd(method):
+    """Let a caller still write ``psd=`` for the argument ``inverse_psd``."""
+
+    @functools.wraps(method)
+    def with_old_name(self, *args, **kwargs):
+        if "psd" in kwargs:
+            warnings.warn(
+                "The argument `psd` is now called `inverse_psd`, because it always was the inverse. The old "
+                "name will be removed in gbgpu 2.3.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            if "inverse_psd" in kwargs:
+                raise TypeError("Give `inverse_psd` only, not `psd` as well: they are the same argument.")
+            kwargs["inverse_psd"] = kwargs.pop("psd")
+        return method(self, *args, **kwargs)
+
+    return with_old_name
 
 
 class GBGPUBase(GBGPUParallelModule, abc.ABC):
@@ -747,6 +770,45 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             )
         return [a.reshape((-1,) + shape + (data_length,)) for a in arrays], data_length
 
+    def _noise(self, inverse_psd, tdi_channel_setup, data_length, T):
+        """The inverse noise as :meth:`_split` gives the data, its length, and its first bin.
+
+        ``inverse_psd`` is an array or a noise matrix of lisatools (see :meth:`get_ll`). The first bin is ``None``
+        for an array: it starts where the data start.
+        """
+        nchannels = len(tdi_channel_setup)
+        shape = (nchannels, nchannels) if tdi_channel_setup == "XYZ" else (nchannels,)
+        if not isinstance(inverse_psd, SensitivityMatrixBase):
+            arrays, data_length = self._split(inverse_psd, shape, data_length)
+            # a few values are enough, and the median does not mind an infinite one at the frequency 0
+            some = arrays[0].ravel()[:: max(1, arrays[0].size // 1000)]
+            if 0.0 < float(self.xp.nanmedian(self.xp.abs(some))) < 1e-20:
+                raise ValueError(
+                    "The values of `inverse_psd` are far below 1, so this is the spectral density of the noise and "
+                    "not its inverse. Give 1 / psd, or a noise matrix of lisatools, for example AE1SensitivityMatrix."
+                )
+            return arrays, data_length, None
+
+        settings, channels = inverse_psd.basis_settings, tuple(inverse_psd.channel_shape)
+        if not isinstance(settings, FDSettings):
+            raise ValueError(f"The noise matrix has to be made with FDSettings, not with {type(settings).__name__}.")
+        if abs(settings.df * T - 1) * settings.ind_max > 0.5:
+            raise ValueError(
+                f"The noise matrix has a frequency spacing of {settings.df:.6e} Hz. The templates have 1 / T = "
+                f"{1 / T:.6e} Hz, where T is rounded down to a multiple of dt."
+            )
+        if len(channels) != len(shape) or channels[0] < nchannels or (len(shape) == 2 and channels != shape):
+            raise ValueError(
+                f"The noise matrix has the channels {channels}. tdi_channel_setup={tdi_channel_setup!r} needs "
+                + ("the full matrix (3, 3), for example XYZ2SensitivityMatrix." if len(shape) == 2
+                   else f"({nchannels},), for example {tdi_channel_setup}1SensitivityMatrix.")
+            )
+        if len(self.gpus or [None]) > 1:
+            raise ValueError("With several GPUs the inverse noise has to be a list with one array for each of them.")
+        inverse = inverse_psd.invC
+        inverse = self.xp.asarray(asnumpy(inverse) if self.xp is np else inverse)
+        return [inverse[None, :nchannels]], inverse.shape[-1], settings.ind_min
+
     def _rows_by_device(self, rows, data_splits):
         """Which sources have their data on which device: ``(number, device, sources, local rows)``."""
         gpus = self.gpus or [None]
@@ -791,17 +853,16 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             out.append(4.0 * df * (a.conj() * weighted).sum(axis=(1, 2)))
         return out
 
-    def _data_reader(self, data, psd, tdi_channel_setup, num_bin, start_freq_ind, data_index, noise_index,
-                     data_length, data_splits):
+    def _data_reader(self, data, inverse_psd, tdi_channel_setup, num_bin, start_freq_ind, data_index, noise_index,
+                     data_length, data_splits, T):
         """Prepare the data and noise of a likelihood method (arguments: see :meth:`get_ll`).
 
         Returns a function of ``(sources, first bins, N)`` that gives the data and the inverse noise of
         these sources on the bins of their templates, zero where there are no data.
         """
         xp, nchannels = self.xp, len(tdi_channel_setup)
-        noise_shape = (nchannels, nchannels) if tdi_channel_setup == "XYZ" else (nchannels,)
         data, data_length = self._split(data, (nchannels,), data_length)
-        psd, _ = self._split(psd, noise_shape, data_length)
+        noise, _, noise_start = self._noise(inverse_psd, tdi_channel_setup, data_length, T)
         data_index, noise_index = [
             xp.zeros(num_bin, dtype=int) if i is None else xp.asarray(i) for i in (data_index, noise_index)
         ]
@@ -809,17 +870,19 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         starts = starts[data_index] if starts.ndim else xp.full(num_bin, int(starts))
 
         def read(here, first, N):
-            first = first - starts[here]
-            return (self._read(data, data_index[here], data_splits, first, N),
-                    self._read(psd, noise_index[here], data_splits, first, N))
+            from_data = first - starts[here]
+            from_noise = from_data if noise_start is None else first - noise_start
+            return (self._read(data, data_index[here], data_splits, from_data, N),
+                    self._read(noise, noise_index[here], data_splits, from_noise, N))
 
         return read
 
+    @_noise_was_psd
     def get_ll(
         self,
         params,
         data_minus_template,
-        psd,
+        inverse_psd,
         start_freq_ind=0,
         data_index=None,
         noise_index=None,
@@ -842,11 +905,11 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         """Batched FD log-likelihood of GB templates against residual data.
 
         Set the attribute ``d_d``, the product ``<d|d>`` of the data, before the first call.
-        ``psd`` is the INVERSE of the spectral density of the noise. With the density itself
-        every product with a template comes out as zero.
+        The noise is a noise matrix of lisatools, which has its inverse and its frequencies with it, or an
+        array with the INVERSE of the spectral density.
 
         The templates are those of :meth:`run_wave`. The inner products are
-        ``<d|h> = 4 df sum_k conj(d_k) h_k psd_k`` and ``<h|h>`` (per channel
+        ``<d|h> = 4 df sum_k conj(d_k) h_k inverse_psd_k`` and ``<h|h>`` (per channel
         for ``"AE"`` / ``"AET"``, over the full channel matrix for ``"XYZ"``), ``df = 1 / T``. Bins of a
         template outside of the data do not count. For many likelihoods on a GPU,
         :meth:`gbgpu.gbcomps.GBFDComputations.get_ll_fd` is faster.
@@ -860,18 +923,22 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 data_length)`` (one data row), ``(num_data, nchannels, data_length)``, or the
                 flat 1D form of the latter (then ``data_length`` is required). ``nchannels`` is
                 2 for ``"AE"``, else 3.
-            psd (xp.ndarray or list): Noise weights multiplied into the inner product, i.e.
-                the INVERSE PSD (``"AE"`` / ``"AET"``: ``(nchannels, data_length)`` or
-                ``(num_psd, nchannels, data_length)``) or the inverse cross-spectral matrix
-                (``"XYZ"``: ``(3, 3, data_length)`` or ``(num_psd, 3, 3, data_length)``), or
-                flat 1D. Same list-per-device convention.
+            inverse_psd (SensitivityMatrix, xp.ndarray or list): The noise. Either a noise matrix of
+                lisatools on :class:`~lisatools.domains.FDSettings` with ``df = 1 / T``, such as
+                :class:`~lisatools.sensitivity.AE1SensitivityMatrix` (``"XYZ"``: a full matrix, such as
+                :class:`~lisatools.sensitivity.XYZ2SensitivityMatrix`). Its frequencies are its own, so it
+                may start elsewhere than the data. Or an array with the INVERSE PSD on the frequencies of the data
+                (``"AE"`` / ``"AET"``: ``(nchannels, data_length)`` or
+                ``(num_psd, nchannels, data_length)``; ``"XYZ"``, the inverse cross-spectral matrix:
+                ``(3, 3, data_length)`` or ``(num_psd, 3, 3, data_length)``), or
+                flat 1D. Same list-per-device convention. Frequencies without noise do not count.
             start_freq_ind (int or xp.ndarray, optional): Index on the ``df`` grid of the
                 first bin of the data rows: an int for all rows, or an array of length
                 ``num_data``. Default ``0``.
             data_index (xp.ndarray, optional): ``(num_bin,)`` data row of each binary, counted over
                 all devices. Default ``None`` (all row 0).
-            noise_index (xp.ndarray, optional): ``(num_bin,)`` psd row of each binary, counted in the
-                same way. Default ``None`` (all row 0).
+            noise_index (xp.ndarray, optional): ``(num_bin,)`` noise row of each binary, counted in the
+                same way, for arrays. Default ``None`` (all row 0).
             adjust_inplace (bool, optional): Ignored.
             use_c_implementation (bool, optional): Deprecated, no effect.
             N (int or xp.ndarray, optional): Bins per template: one int, or ``(num_bin,)``.
@@ -902,7 +969,8 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             on the object.
 
         Raises:
-            ValueError: If ``self.d_d`` is ``None``, or arrays are too short for one row.
+            ValueError: If ``self.d_d`` is ``None``, arrays are too short for one row, the noise matrix does not
+                fit to the templates, or an array has the spectral density itself.
             KeyError: For an unknown ``window`` or ``tdi_channel_setup``.
 
         Example:
@@ -910,7 +978,8 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
                 import numpy as np
                 from lisatools.detector import EqualArmlengthOrbits
-                from lisatools.sensitivity import get_sensitivity
+                from lisatools.domains import FDSettings
+                from lisatools.sensitivity import AE1SensitivityMatrix
                 from gbgpu.gbgpu import GBGPU
 
                 orbits = EqualArmlengthOrbits(dt=600.0, linear_interp_setup=False, force_backend="cpu")
@@ -920,29 +989,28 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
                 # the data: A and E at the frequencies 0, 1/T, 2/T, ... up to 5 mHz
                 data = np.array(gb.inject_signal(*binary, fmax=5e-3, T=T, dt=dt))
-                f = np.arange(data.shape[1]) / T
-                inverse = np.zeros(data.shape)
-                inverse[:, 1:] = 1 / get_sensitivity(f[1:], sens_fn="A1TDISens", stochastic_params=(T,))
+                fd = FDSettings(N=data.shape[1], df=1 / T, force_backend="cpu")
+                noise = AE1SensitivityMatrix(fd, stochastic_params=(T,))
 
                 many = np.tile(binary, (1000, 1))  # one row for each binary
                 many[:, 1] += np.linspace(-1, 1, 1000) / T
-                gb.d_d = 4 / T * np.sum(np.abs(data) ** 2 * inverse)
-                ll = gb.get_ll(many, data, inverse, T=T, dt=dt)  # 0 would be a perfect template
+                gb.d_d = 4 / T * np.sum(np.abs(data) ** 2 * noise.invC)
+                ll = gb.get_ll(many, data, noise, T=T, dt=dt)  # 0 would be a perfect template
         """
         _no_effect(use_c_implementation)
         if self.d_d is None:
             raise ValueError(
                 "Set the attribute d_d first, the product <d|d> of the data with themselves. With the "
-                "channels A and E it is 4 / T * np.sum(np.abs(data) ** 2 * psd), where psd is the INVERSE "
-                "of the spectral density, as in this call. d_d = 0.0 leaves out this constant."
+                "channels A and E it is 4 / T * np.sum(np.abs(data) ** 2 * inverse_psd), and with a noise matrix "
+                "its attribute invC in place of inverse_psd. d_d = 0.0 leaves out this constant."
             )
         self._use_main_device()
         xp, num_samples = self.xp, _num_samples(T, dt)
         T = num_samples * dt
         params = self._from_table(params)
         self.num_bin = num_bin = params.shape[1]
-        read = self._data_reader(data_minus_template, psd, tdi_channel_setup, num_bin, start_freq_ind,
-                                 data_index, noise_index, data_length, data_splits)
+        read = self._data_reader(data_minus_template, inverse_psd, tdi_channel_setup, num_bin, start_freq_ind,
+                                 data_index, noise_index, data_length, data_splits, T)
 
         d_h, h_h = xp.zeros((2, num_bin), dtype=complex)
         for num, here in self._batches(self._N_per_source(params, N, T, oversample)):
@@ -966,11 +1034,12 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         like_out = -1.0 / 2.0 * (self.d_d + h_h - 2 * d_h).real
         return like_out if return_cupy else asnumpy(like_out)
 
+    @_noise_was_psd
     def get_fstat_ll(
         self,
         params,
         data_minus_template,
-        psd,
+        inverse_psd,
         start_freq_ind=0,
         data_index=None,
         noise_index=None,
@@ -1004,7 +1073,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 ``(f0 [Hz], fdot [Hz/s], fddot [Hz/s^2], lam, beta)`` (sky in the orbits
                 frame). Not the 9-column layout of :meth:`get_ll`.
             data_minus_template (xp.ndarray or list): As in :meth:`get_ll`.
-            psd (xp.ndarray or list): As in :meth:`get_ll`.
+            inverse_psd (SensitivityMatrix, xp.ndarray or list): The noise, as in :meth:`get_ll`.
             start_freq_ind, data_index, noise_index: As in :meth:`get_ll`.
             T, dt, data_length, data_splits, tdi_channel_setup: As in :meth:`get_ll`.
             return_cupy, tdi2, window, window_alpha: As in :meth:`get_ll`.
@@ -1022,8 +1091,8 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         T = num_samples * dt
         f0, fdot, fddot, lam, beta = xp.asarray(params).T
         self.num_bin = num_bin = len(f0)
-        read = self._data_reader(data_minus_template, psd, tdi_channel_setup, num_bin, start_freq_ind,
-                                 data_index, noise_index, data_length, data_splits)
+        read = self._data_reader(data_minus_template, inverse_psd, tdi_channel_setup, num_bin, start_freq_ind,
+                                 data_index, noise_index, data_length, data_splits, T)
 
         # The filters A^{i} of Cornish & Crowder '05: iota = pi/2, A = 2, and
         # (psi, phase) = (0, 0), (pi/4, pi), (0, 3 pi/2), (pi/4, pi/2)
@@ -1280,12 +1349,13 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                              xp.where(inside, k, 0)[:, None, :])
                     xp.add.at(buffers[i], place, add)
 
+    @_noise_was_psd
     def swap_likelihood_difference(
         self,
         params_remove,
         params_add,
         data_minus_template,
-        psd,
+        inverse_psd,
         start_freq_ind=0,
         data_index=None,
         noise_index=None,
@@ -1320,7 +1390,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         Args:
             params_remove (xp.ndarray): ``(num_bin, 9)`` parameters of the sources taken out.
             params_add (xp.ndarray): ``(num_bin, 9)`` parameters of the sources put in.
-            data_minus_template, psd: As in :meth:`get_ll`.
+            data_minus_template, inverse_psd: As in :meth:`get_ll`.
             start_freq_ind, data_index, noise_index, T, dt, data_length: As in
                 :meth:`get_ll`.
             data_splits, tdi_channel_setup, tdi2, window, window_alpha: As in :meth:`get_ll`.
@@ -1349,8 +1419,8 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         T = num_samples * dt
         params = [self._from_table(p) for p in (params_remove, params_add)]
         self.num_bin = num_bin = params[1].shape[1]
-        read = self._data_reader(data_minus_template, psd, tdi_channel_setup, num_bin, start_freq_ind,
-                                 data_index, noise_index, data_length, data_splits)
+        read = self._data_reader(data_minus_template, inverse_psd, tdi_channel_setup, num_bin, start_freq_ind,
+                                 data_index, noise_index, data_length, data_splits, T)
 
         d_h_remove, d_h_add, remove_remove, add_add, add_remove = xp.zeros((5, num_bin), dtype=complex)
         N = np.maximum(*[self._N_per_source(p, N, T, oversample) for p in params])
@@ -1442,10 +1512,11 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                 params[np.asarray(ind_trans)] = trans(*params[np.asarray(ind_trans)])
         return params
 
+    @_noise_was_psd
     def information_matrix(
         self,
         params,
-        psd,
+        inverse_psd,
         inds=None,
         eps: float = 1e-9,
         parameter_transforms: Dict = {},
@@ -1478,18 +1549,18 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             + 8 [h(\lambda_i + \epsilon) - h(\lambda_i - \epsilon)]}{12 \epsilon},
 
         or 2nd-order ``[h(+eps) - h(-eps)] / (2 eps)`` with ``easy_central_difference``. The
-        matrix is ``Gamma_ij = 4 df Re sum_k conj(dh_i[k]) psd[k] dh_j[k]`` (per channel for
+        matrix is ``Gamma_ij = 4 df Re sum_k conj(dh_i[k]) inverse_psd[k] dh_j[k]`` (per channel for
         ``"AE"`` / ``"AET"``, full channel matrix for ``"XYZ"``), ``df = 1 / T``. Steps are
         taken in the coordinates of ``params``; ``parameter_transforms`` then maps each
         stepped row to the physical basis before generating. All steps of a binary use the same
-        frequency bins. Bins outside of ``psd`` do not count.
+        frequency bins. Bins without noise do not count.
 
         Args:
             params (xp.ndarray): ``(num_bin, num_params)`` parameters (rows = binaries; 1D
                 is promoted). With no transforms these are the 9 physical parameters, and the extra
                 ones of a derived class after them.
-            psd (xp.ndarray or list): Inverse noise weights on the FULL ``df`` grid starting
-                at bin 0, as in :meth:`get_ll`.
+            inverse_psd (SensitivityMatrix, xp.ndarray or list): The noise, as in :meth:`get_ll`. An array
+                starts at the frequency 0.
             inds (xp.ndarray, optional): Parameter columns to differentiate, in output order.
                 Default ``None`` (all).
             eps: Absolute step in every differentiated coordinate. Default ``1e-9``. A step that changes
@@ -1498,15 +1569,15 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
             parameter_transforms: ``{index: fn}`` / ``{(i, j): fn}`` map from ``params`` to the
                 physical basis (see :meth:`_apply_parameter_transforms`). Default ``{}``.
             easy_central_difference: Use the 2nd-order rule. Default ``False``.
-            noise_index (xp.ndarray, optional): ``(num_bin,)`` psd row of each binary.
+            noise_index (xp.ndarray, optional): ``(num_bin,)`` noise row of each binary, for arrays.
                 Default ``None`` (row 0).
             use_c_implementation: Deprecated, no effect.
             N (int or xp.ndarray, optional): Bins per template; the largest counts for all.
                 Default ``None``: automatic, as in :meth:`run_wave`.
             T: Observation time [s], truncated to ``int(T / dt) * dt``. Default ``4 * YRSID_SI``.
             dt: Sampling cadence [s]. Default ``10.0``.
-            data_length (int): Bins per psd row; required for a flat ``psd``.
-            data_splits (xp.ndarray, optional): Device id per psd row, for several ``gpus``.
+            data_length (int): Bins per noise row; required for a flat array.
+            data_splits (xp.ndarray, optional): Device id per noise row, for several ``gpus``.
             tdi_channel_setup: ``"AE"``, ``"AET"`` or ``"XYZ"``. Default ``"AE"``.
             num_per_gpu: Ignored.
             oversample: Multiplier on the automatic ``N``. Default ``1``.
@@ -1523,7 +1594,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
 
         Raises:
             KeyError: For an unknown ``window`` or ``tdi_channel_setup``.
-            ValueError: If ``psd`` is too short for one row.
+            ValueError: If the noise does not fit, as in :meth:`get_ll`.
         """
         _no_effect(use_c_implementation)
         self._use_main_device()
@@ -1535,9 +1606,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         columns = range(num_params) if inds is None else [int(i) for i in inds]
         noise_index = xp.zeros(self.num_bin, dtype=int) if noise_index is None else xp.asarray(noise_index)
         nchannels = len(tdi_channel_setup)
-        psd, data_length = self._split(
-            psd, (nchannels, nchannels) if tdi_channel_setup == "XYZ" else (nchannels,), data_length
-        )
+        weights, _, noise_start = self._noise(inverse_psd, tdi_channel_setup, data_length, T)
 
         def physical(rows):
             """The 9 parameters of the waveform, and the extra ones."""
@@ -1583,7 +1652,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
                     dh[:, i] = near / (2.0 * step)[:, None, None]
                 else:
                     dh[:, i] = (8.0 * near - difference(column, 2.0 * step)) / (12.0 * step)[:, None, None]
-            noise = self._read(psd, noise_index[here], data_splits, carrier[here] - N // 2, N)
+            noise = self._read(weights, noise_index[here], data_splits, carrier[here] - N // 2 - (noise_start or 0), N)
             if noise.ndim == 4:
                 weighted = xp.einsum("bcdk,bidk->bick", noise, dh)
             else:

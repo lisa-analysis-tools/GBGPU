@@ -19,10 +19,11 @@ F-statistics, and many data sets and noise curves in one call.
 - **`GBGPU` needs orbits:** `GBGPU(orbits=EqualArmlengthOrbits())`, from `lisatools.detector`. It used
   to make them itself. To save memory, write `EqualArmlengthOrbits(dt=600.0, linear_interp_setup=False)`.
 - **`get_ll` has other arguments.** The parameters have one row for each binary, not one column. The
-  data are given as data minus template. The noise is the inverse of the spectral density. The
-  documentation of the method has the shapes.
+  data are given as data minus template. The noise is a noise matrix of lisatools, for example
+  `AE1SensitivityMatrix`, or an array with the inverse of the spectral density, and the argument is called
+  `inverse_psd`. An array with the density itself is refused. The documentation of the method has the shapes.
 - **`information_matrix` has other arguments too:** parameters with one row for each binary, and the
-  inverse noise as an array.
+  noise as in `get_ll`.
 - **`phase_marginalize` is now `phase_maximize`.** That is what it does: it takes the best phase.
 - **`GBGPU` makes another waveform.** It uses the exact response of lisatools now: moving spacecraft, unequal
   arms, and an amplitude that grows with the frequency. Before, it took the three arms as equally long. The start
