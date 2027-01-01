@@ -51,7 +51,9 @@ F-statistics, and many data sets and noise curves in one call.
 - `t0`: a start time for the observation. Orbits of simulated data can be used.
 - `flip_ref_phase=True` for the phase convention of the LISA Data Challenges and of JaxGB. The
   documentation explains the two. (`coen-rondeel`, #32)
-- The tutorial `examples/fast_likelihood_tutorial.ipynb`.
+- The tutorial `examples/fast_likelihood_tutorial.ipynb`, which compares the fast likelihoods with the
+  direct way. The first tutorial, `examples/GBGPU_tutorial.ipynb`, is new too: it runs again, and a test
+  runs its cells. The README is new.
 - Backends for CUDA 13.
 
 ### Changed
