@@ -3490,17 +3490,20 @@ void gb_signal_het_make_reference_kernel(
         // CPU convention: fold_d[j] = Xw[i] * twn(j * ind_min_t), then
         // acc = sum_j fold_d[j] * twn(j * n); natural-j prephase, no
         // (-1)^n. Summation over increasing j = increasing i.
+        // The prephase does not depend on n. From one j to the next the index
+        // j n modulo Nt grows by n: no division for each term.
+        for (int i = i_lo + THREAD_START_X; i <= i_hi; i += BLOCK_INCR_X)
+            Xw[i] = Xw[i] * tw[((long) (j_base + i) * (long) ind_min_t) % Nt];
+        CUDA_SYNC_THREADS;
         for (int n = THREAD_START_X; n < Nt_active; n += BLOCK_INCR_X)
         {
             cmplx acc(0.0, 0.0);
+            int a2 = (int) (((long) (j_base + i_lo) * (long) n) % Nt);
             for (int i = i_lo; i <= i_hi; ++i)
             {
-                const cmplx w = Xw[i];
-                if (w.real() == 0.0 && w.imag() == 0.0) continue;
-                const long j = (long) (j_base + i);
-                long a1 = (j * (long) ind_min_t) % Nt; if (a1 < 0) a1 += Nt;
-                long a2 = (j * (long) n) % Nt;         if (a2 < 0) a2 += Nt;
-                acc += w * tw[a1] * tw[a2];
+                acc += Xw[i] * tw[a2];
+                a2 += n;
+                if (a2 >= Nt) a2 -= Nt;
             }
             acc *= (1.0 / (double) Nt);
             const int    n_global = ind_min_t + n;
@@ -3805,8 +3808,17 @@ void GBComputationGroup::gb_signal_het_make_reference_wrap(
                 // folded bins only -- all other fold_d entries are exact zeros.
                 for (int n = 0; n < Nt_active; ++n) {
                     cmplx acc(0.0, 0.0), acc1(0.0, 0.0);
+                    // j n modulo Nt: between neighbours it grows by n
+                    int last = nz_j[0], a2 = (int) (((long) last * (long) n) % Nt);
                     for (int jj : nz_j) {
-                        const cmplx tw_n = twn((long) jj * (long) n);
+                        if (jj == last + 1) {
+                            a2 += n;
+                            if (a2 >= Nt) a2 -= Nt;
+                        } else if (jj != last) {
+                            a2 = (int) (((long) jj * (long) n) % Nt);
+                        }
+                        last = jj;
+                        const cmplx tw_n = tw[a2];
                         acc += fold_d[jj] * tw_n;
                         if (c1_dense_out != nullptr) acc1 += fold_d1[jj] * tw_n;
                     }
@@ -5722,27 +5734,27 @@ static inline cmplx gb_sighet_v5_r_at(
 }
 
 
-// (r, dr) at one pixel. The branch structure is v4's centred difference
-// statement for statement -- same operands, same order, same divisions --
-// which is what makes the fold bit-identical rather than merely equal.
+// (r, dr) at one pixel: v4's centred difference, with the same operands in the same
+// order. v4 divides by the spacing Dn of the pixels; here its inverse comes from
+// outside the loop.
 CUDA_DEVICE
 static inline void gb_sighet_v5_r_dr(
     const unsigned long long *mrow, const double *rp_re, const double *rp_im,
-    int b, int N_sparse_t, double Dn, cmplx *r_out, cmplx *dr_out)
+    int b, int N_sparse_t, double inv_Dn, cmplx *r_out, cmplx *dr_out)
 {
     const cmplx r = gb_sighet_v5_r_at(mrow, rp_re, rp_im, b);
     cmplx d(0.0, 0.0);
     if (N_sparse_t >= 3) {
         if (b == 0)
-            d = (gb_sighet_v5_r_at(mrow, rp_re, rp_im, 1) - r) / Dn;
+            d = (gb_sighet_v5_r_at(mrow, rp_re, rp_im, 1) - r) * inv_Dn;
         else if (b == N_sparse_t - 1)
-            d = (r - gb_sighet_v5_r_at(mrow, rp_re, rp_im, b - 1)) / Dn;
+            d = (r - gb_sighet_v5_r_at(mrow, rp_re, rp_im, b - 1)) * inv_Dn;
         else
             d = (gb_sighet_v5_r_at(mrow, rp_re, rp_im, b + 1)
-               - gb_sighet_v5_r_at(mrow, rp_re, rp_im, b - 1)) / (2.0 * Dn);
+               - gb_sighet_v5_r_at(mrow, rp_re, rp_im, b - 1)) * (0.5 * inv_Dn);
     } else if (N_sparse_t == 2) {
         d = (gb_sighet_v5_r_at(mrow, rp_re, rp_im, 1)
-           - gb_sighet_v5_r_at(mrow, rp_re, rp_im, 0)) / Dn;
+           - gb_sighet_v5_r_at(mrow, rp_re, rp_im, 0)) * inv_Dn;
     }
     *r_out  = r;
     *dr_out = d;
@@ -6065,11 +6077,10 @@ void gb_signal_het_v5_score_one_source(
         t_knots[k] = t_start + (double) k * dt_knot;
     CUDA_SYNC_THREADS;
 
-    for (int idx = THREAD_START_X; idx < nchannels * n_knots;
-         idx += BLOCK_INCR_X)
+    // The rotation is the same in every channel. With Re / Im its sine and cosine are
+    // evaluated once for each knot.
+    for (int k = THREAD_START_X; k < n_knots; k += BLOCK_INCR_X)
     {
-        const int    c   = idx / n_knots;
-        const int    k   = idx % n_knots;
         const double t   = t_knots[k];
         const double tau = t - t_start;
         int seg = (int) (tau / dt_node);
@@ -6077,30 +6088,33 @@ void gb_signal_het_v5_score_one_source(
         if (seg > n_nodes - 2) seg = n_nodes - 2;
         const double dx  = t - t_nodes[seg];
         const double dx2 = dx * dx;
-        const size_t o   = (size_t) c * n_nodes + seg;
-        const double lA  = dlnA[o] + cA1[o] * dx + cA2[o] * dx2
-                         + cA3[o] * dx2 * dx;
-        if (ratio_reim) {
-            // lA / im are Re / Im of the derotated ratio; restore derot.
-            const double im  = dphi[o] + cP1[o] * dx + cP2[o] * dx2
-                             + cP3[o] * dx2 * dx;
-            const double drt = TWO_PI * (df0 * tau + 0.5 * dfdot * tau * tau);
-            double sd, cd;
-            gb_sincos(drt, &sd, &cd);
-            rk_re[(size_t) c * n_knots + k] = lA * cd - im * sd;
-            rk_im[(size_t) c * n_knots + k] = lA * sd + im * cd;
-        } else {
-            // (expression kept verbatim: the log-polar path stays
-            // bit-identical to v4)
-            const double ph  = dphi[o] + cP1[o] * dx + cP2[o] * dx2
-                             + cP3[o] * dx2 * dx
-                             + TWO_PI * (df0 * tau + 0.5 * dfdot * tau * tau);
-            // NOTE: direct cos/sin, never gcmplx::polar (signed-rho NaN trap).
-            const double amp = exp(lA);
-            double sph, cph;
-            gb_sincos(ph, &sph, &cph);
-            rk_re[(size_t) c * n_knots + k] = amp * cph;
-            rk_im[(size_t) c * n_knots + k] = amp * sph;
+        const double drt = TWO_PI * (df0 * tau + 0.5 * dfdot * tau * tau);
+        double sd = 0.0, cd = 1.0;
+        if (ratio_reim) gb_sincos(drt, &sd, &cd);
+        for (int c = 0; c < nchannels; ++c)
+        {
+            const size_t o   = (size_t) c * n_nodes + seg;
+            const double lA  = dlnA[o] + cA1[o] * dx + cA2[o] * dx2
+                             + cA3[o] * dx2 * dx;
+            if (ratio_reim) {
+                // lA / im are Re / Im of the derotated ratio; restore derot.
+                const double im  = dphi[o] + cP1[o] * dx + cP2[o] * dx2
+                                 + cP3[o] * dx2 * dx;
+                rk_re[(size_t) c * n_knots + k] = lA * cd - im * sd;
+                rk_im[(size_t) c * n_knots + k] = lA * sd + im * cd;
+            } else {
+                // (expression kept verbatim: the log-polar path stays
+                // bit-identical to v4)
+                const double ph  = dphi[o] + cP1[o] * dx + cP2[o] * dx2
+                                 + cP3[o] * dx2 * dx
+                                 + drt;
+                // NOTE: direct cos/sin, never gcmplx::polar (signed-rho NaN trap).
+                const double amp = exp(lA);
+                double sph, cph;
+                gb_sincos(ph, &sph, &cph);
+                rk_re[(size_t) c * n_knots + k] = amp * cph;
+                rk_im[(size_t) c * n_knots + k] = amp * sph;
+            }
         }
     }
     CUDA_SYNC_THREADS;
@@ -6247,11 +6261,15 @@ void gb_signal_het_v5_score_one_source(
     // Index mapping, accumulation order and every arithmetic expression are
     // v4's. The ONLY change is that r and dr come from gb_sighet_v5_r_dr
     // (r_pix + one mask bit) instead of a materialised r_sparse/dr_sparse.
-    const double Dn = (double) stride;
+    const double inv_Dn = 1.0 / (double) stride;
     cmplx d_h_raw(0.0, 0.0);
     cmplx h_h_raw(0.0, 0.0);
 
-    const int n_dh = nchannels * M * N_sparse_t;
+    // The collapsed and the sym layout need r and dr of all channels at a pixel for <h|h>:
+    // they add <d|h> there, so that r and dr are formed once.
+    const size_t a_stride = (size_t) W_slab * N_sparse_t;
+    const bool dh_with_hh = (tdi_type == 0) && (stash_collapsed || stash_sym);
+    const int n_dh = dh_with_hh ? 0 : nchannels * M * N_sparse_t;
     for (int idx = THREAD_START_X; idx < n_dh; idx += BLOCK_INCR_X)
     {
         const int c  = idx / (M * N_sparse_t);
@@ -6266,7 +6284,7 @@ void gb_signal_het_v5_score_one_source(
         gb_sighet_v5_r_dr(mask_sh + (size_t) (c * M + im) * nwords,
                           rpix_re + (size_t) c * N_sparse_t,
                           rpix_im + (size_t) c * N_sparse_t,
-                          b, N_sparse_t, Dn, &r, &dr);
+                          b, N_sparse_t, inv_Dn, &r, &dr);
         d_h_raw += A0_all[coef_i] * r + A1_all[coef_i] * dr;
     }
 
@@ -6298,7 +6316,10 @@ void gb_signal_het_v5_score_one_source(
                 gb_sighet_v5_r_dr(mask_sh + (size_t) (c * M + im) * nwords,
                                   rpix_re + (size_t) c * N_sparse_t,
                                   rpix_im + (size_t) c * N_sparse_t,
-                                  b, N_sparse_t, Dn, &r, &dr);
+                                  b, N_sparse_t, inv_Dn, &r, &dr);
+                const size_t coef_i = ((size_t) data_idx * nchannels + c) * a_stride
+                                      + (size_t) m_local * N_sparse_t + b;
+                d_h_raw += A0_all[coef_i] * r + A1_all[coef_i] * dr;
                 X0 += (gcmplx::conj(r) * r).real();
                 X1 += gcmplx::conj(r) * dr;
                 X2 += (gcmplx::conj(dr) * dr).real();
@@ -6344,11 +6365,15 @@ void gb_signal_het_v5_score_one_source(
             const int m_local = m_active[im];
             if (m_local < 0) continue;      // off-window: moments = 0
             cmplx r[3], dr[3];
-            for (int c = 0; c < 3; ++c)
+            for (int c = 0; c < 3; ++c) {
                 gb_sighet_v5_r_dr(mask_sh + (size_t) (c * M + im) * nwords,
                                   rpix_re + (size_t) c * N_sparse_t,
                                   rpix_im + (size_t) c * N_sparse_t,
-                                  b, N_sparse_t, Dn, &r[c], &dr[c]);
+                                  b, N_sparse_t, inv_Dn, &r[c], &dr[c]);
+                const size_t coef_i = ((size_t) data_idx * nchannels + c) * a_stride
+                                      + (size_t) m_local * N_sparse_t + b;
+                d_h_raw += A0_all[coef_i] * r[c] + A1_all[coef_i] * dr[c];
+            }
             const size_t base = (size_t) data_idx * 9 * blk
                                 + (size_t) m_local * N_sparse_t + b;
             for (int p = 0; p < 3; ++p)
@@ -6394,11 +6419,11 @@ void gb_signal_het_v5_score_one_source(
             gb_sighet_v5_r_dr(mask_sh + (size_t) (c * M + im) * nwords,
                               rpix_re + (size_t) c * N_sparse_t,
                               rpix_im + (size_t) c * N_sparse_t,
-                              b, N_sparse_t, Dn, &r_c, &dr_c);
+                              b, N_sparse_t, inv_Dn, &r_c, &dr_c);
             gb_sighet_v5_r_dr(mask_sh + (size_t) (c2 * M + im) * nwords,
                               rpix_re + (size_t) c2 * N_sparse_t,
                               rpix_im + (size_t) c2 * N_sparse_t,
-                              b, N_sparse_t, Dn, &r_c2, &dr_c2);
+                              b, N_sparse_t, inv_Dn, &r_c2, &dr_c2);
             const size_t coef_i =
                 (((size_t) data_idx * nchannels + c) * nchannels + c2)
                 * W_slab * N_sparse_t
@@ -6427,7 +6452,7 @@ void gb_signal_het_v5_score_one_source(
             gb_sighet_v5_r_dr(mask_sh + (size_t) (c * M + im) * nwords,
                               rpix_re + (size_t) c * N_sparse_t,
                               rpix_im + (size_t) c * N_sparse_t,
-                              b, N_sparse_t, Dn, &r, &dr);
+                              b, N_sparse_t, inv_Dn, &r, &dr);
             const size_t coef_i = ((size_t) data_idx * nchannels + c)
                                   * W_slab * N_sparse_t
                                   + (size_t) m_local * N_sparse_t + b;
@@ -6810,15 +6835,18 @@ static inline size_t gb_sighet_fstat_shared_bytes(
 // (P1 carries the complex c1 cross moment, so its two orderings take P1 and conj(P1);
 // P0 / P2 are real), and the anomalous
 //   Kn = sum Q0 r_i r_j + Q1 (r_i dr_j + dr_i r_j) + Q2 dr_i dr_j.
+// The data side N_i = Re sum alpha_i (A0 r_i + A1 dr_i) is added in the same pass: r and dr
+// are formed once.
 // NS = node-stage count (2 folded, 4 the self-check), a template parameter so the
 // per-pixel arrays are register-resident.
 template <int NS>
 CUDA_DEVICE
 static void gb_fstat_sym_fold(
-    double *M_partial,
+    double *N_partial, double *M_partial,
+    const cmplx *A0_all, const cmplx *A1_all,
     const cmplx *B0_all, const cmplx *B1_all, const cmplx *B0nc_all, const cmplx *B1nc_all,
     const unsigned long long *mask_sh, const double *rpix_all, size_t stage_stride,
-    int nchannels, int M, int N_sparse_t, int nwords, double Dn,
+    int nchannels, int M, int N_sparse_t, int nwords, double inv_Dn,
     const int *m_active, int w0, int data_idx, int W_slab, int project_real,
     const int *s_of, const cmplx *alpha)
 {
@@ -6842,7 +6870,25 @@ static void gb_fstat_sym_fold(
                                   rp + (size_t) c * N_sparse_t,
                                   rp + (size_t) nchannels * N_sparse_t
                                      + (size_t) c * N_sparse_t,
-                                  b, N_sparse_t, Dn, &rr[st][c], &dd[st][c]);
+                                  b, N_sparse_t, inv_Dn, &rr[st][c], &dd[st][c]);
+        }
+#pragma unroll
+        for (int c = 0; c < 3; ++c) {
+            const size_t coef_i = ((size_t) data_idx * nchannels + c) * blk
+                                  + (size_t) m_local * N_sparse_t + b;
+            const cmplx a0 = A0_all[coef_i], a1 = A1_all[coef_i];
+            if (NS == 2) {
+                // alpha = {+1, -1, +i, -i} on the stages {0, 1, 0, 1}: exact component picks
+                const cmplx f0 = a0 * rr[0][c] + a1 * dd[0][c];
+                const cmplx f1 = a0 * rr[1][c] + a1 * dd[1][c];
+                N_partial[0] += f0.real();
+                N_partial[1] -= f1.real();
+                N_partial[2] -= f0.imag();
+                N_partial[3] += f1.imag();
+            } else {
+                for (int fi = 0; fi < GB_FSTAT_N_FILTERS; ++fi)
+                    N_partial[fi] += (alpha[fi] * (a0 * rr[s_of[fi]][c] + a1 * dd[s_of[fi]][c])).real();
+            }
         }
         const size_t base = (size_t) data_idx * 9 * blk
                             + (size_t) m_local * N_sparse_t + b;
@@ -7052,6 +7098,7 @@ void gb_signal_het_fstat_score_one_source(
         (unsigned long long *) (rpix_all + (size_t) n_stages * stage_stride);
 
     const double TWO_PI = 2.0 * M_PI;
+    const bool one_pass = fs_carrier && (n_stages == 2);
 
     // ========================================================================
     // NODE-STAGE LOOP: one full v5 P1 (node ratios) + P2 (fixed-knot
@@ -7086,8 +7133,19 @@ void gb_signal_het_fstat_score_one_source(
         CUDA_SYNC_THREADS;
 
         // ---- raw TDI at the nodes: candidate basis, then reference --------
-        tof->get_tdi_raw(tdi_c, phiun_c, params_c, t_nodes, n_nodes, bin_i,
-                         nchannels);
+        // The stages 0 and 1 differ only in the polarization angle. Against a carrier
+        // reference tdi_r is free: tdi_c and tdi_r hold the plus and the cross sums of
+        // the channels, which serve both stages.
+        cmplx weight_p(1.0, 0.0), weight_c(0.0, 0.0);
+        if (one_pass) {
+            tof->get_polarization_weights(&weight_p, &weight_c, params_c);
+            if (st == 0)
+                tof->get_tdi_raw_plus_cross(tdi_c, tdi_r, phiun_c, params_c, t_nodes,
+                                            n_nodes, bin_i, nchannels);
+        } else {
+            tof->get_tdi_raw(tdi_c, phiun_c, params_c, t_nodes, n_nodes, bin_i,
+                             nchannels);
+        }
         CUDA_SYNC_THREADS;
         if (fs_carrier) {
             for (int k = THREAD_START_X; k < n_nodes; k += BLOCK_INCR_X)
@@ -7153,7 +7211,9 @@ void gb_signal_het_fstat_score_one_source(
                 double stt, ct;
                 gb_sincos(th, &stt, &ct);
                 for (int c = 0; c < nchannels; ++c) {
-                    const cmplx Mv = tdi_c[(size_t) c * n_nodes + k];
+                    const size_t o = (size_t) c * n_nodes + k;
+                    const cmplx Mv = one_pass ? weight_p * tdi_c[o] + weight_c * tdi_r[o]
+                                              : tdi_c[o];
                     // conj(Mv) * e^{-i th}
                     dlnA[(size_t) c * n_nodes + k] =  Mv.real() * ct - Mv.imag() * stt;
                     dphi[(size_t) c * n_nodes + k] = -Mv.imag() * ct - Mv.real() * stt;
@@ -7262,11 +7322,8 @@ void gb_signal_het_fstat_score_one_source(
             t_knots[k] = t_start + (double) k * dt_knot;
         CUDA_SYNC_THREADS;
 
-        for (int idx = THREAD_START_X; idx < nchannels * n_knots;
-             idx += BLOCK_INCR_X)
+        for (int k = THREAD_START_X; k < n_knots; k += BLOCK_INCR_X)
         {
-            const int    c   = idx / n_knots;
-            const int    k   = idx % n_knots;
             const double t   = t_knots[k];
             const double tau = t - t_start;
             int seg = (int) (tau / dt_node);
@@ -7274,27 +7331,30 @@ void gb_signal_het_fstat_score_one_source(
             if (seg > n_nodes - 2) seg = n_nodes - 2;
             const double dx  = t - t_nodes[seg];
             const double dx2 = dx * dx;
-            const size_t o   = (size_t) c * n_nodes + seg;
-            const double lA  = dlnA[o] + cA1[o] * dx + cA2[o] * dx2
-                             + cA3[o] * dx2 * dx;
             const double dr_ = TWO_PI * (df0 * tau + 0.5 * dfdot * tau * tau);
-            const double ph  = dphi[o] + cP1[o] * dx + cP2[o] * dx2
-                             + cP3[o] * dx2 * dx
-                             + (fs_carrier ? 0.0 : dr_);
-            if (fs_carrier) {
-                // lA / ph are Re / Im of the derotated ratio: rotate back
-                double sr, cr;
-                gb_sincos(dr_, &sr, &cr);
-                rk_re[(size_t) c * n_knots + k] = lA * cr - ph * sr;
-                rk_im[(size_t) c * n_knots + k] = lA * sr + ph * cr;
-                continue;
+            double sr = 0.0, cr = 1.0;      // the same in every channel
+            if (fs_carrier) gb_sincos(dr_, &sr, &cr);
+            for (int c = 0; c < nchannels; ++c)
+            {
+                const size_t o   = (size_t) c * n_nodes + seg;
+                const double lA  = dlnA[o] + cA1[o] * dx + cA2[o] * dx2
+                                 + cA3[o] * dx2 * dx;
+                const double ph  = dphi[o] + cP1[o] * dx + cP2[o] * dx2
+                                 + cP3[o] * dx2 * dx
+                                 + (fs_carrier ? 0.0 : dr_);
+                if (fs_carrier) {
+                    // lA / ph are Re / Im of the derotated ratio: rotate back
+                    rk_re[(size_t) c * n_knots + k] = lA * cr - ph * sr;
+                    rk_im[(size_t) c * n_knots + k] = lA * sr + ph * cr;
+                    continue;
+                }
+                // NOTE: direct cos/sin, never gcmplx::polar (signed-rho NaN trap).
+                const double amp = exp(lA);
+                double sph, cph;
+                gb_sincos(ph, &sph, &cph);
+                rk_re[(size_t) c * n_knots + k] = amp * cph;
+                rk_im[(size_t) c * n_knots + k] = amp * sph;
             }
-            // NOTE: direct cos/sin, never gcmplx::polar (signed-rho NaN trap).
-            const double amp = exp(lA);
-            double sph, cph;
-            gb_sincos(ph, &sph, &cph);
-            rk_re[(size_t) c * n_knots + k] = amp * cph;
-            rk_im[(size_t) c * n_knots + k] = amp * sph;
         }
         CUDA_SYNC_THREADS;
 
@@ -7393,11 +7453,12 @@ void gb_signal_het_fstat_score_one_source(
     CUDA_SYNC_THREADS;
 
     // ---- bin-fold: the v5 folds generalized to the 4 filter (pairs) -------
-    const double Dn = (double) stride;
+    const double inv_Dn = 1.0 / (double) stride;
     for (int k = 0; k < GB_FSTAT_N_FILTERS; ++k) N_partial[k] = 0.0;
     for (int k = 0; k < GB_FSTAT_N_M_UPPER;  ++k) M_partial[k] = 0.0;
 
-    const int n_dh = nchannels * M * N_sparse_t;
+    // (the sym fold adds N itself, see gb_fstat_sym_fold)
+    const int n_dh = (tdi_type == 0 && fs_sym) ? 0 : nchannels * M * N_sparse_t;
     for (int idx = THREAD_START_X; idx < n_dh; idx += BLOCK_INCR_X)
     {
         const int c  = idx / (M * N_sparse_t);
@@ -7417,7 +7478,7 @@ void gb_signal_het_fstat_score_one_source(
             gb_sighet_v5_r_dr(mrow, rp + (size_t) c * N_sparse_t,
                               rp + (size_t) nchannels * N_sparse_t
                                  + (size_t) c * N_sparse_t,
-                              b, N_sparse_t, Dn, &r, &dr);
+                              b, N_sparse_t, inv_Dn, &r, &dr);
             f_st[st] = A0_all[coef_i] * r + A1_all[coef_i] * dr;
         }
         if (n_stages == 2) {
@@ -7440,14 +7501,16 @@ void gb_signal_het_fstat_score_one_source(
         // CARRIER SYM stash: see gb_fstat_sym_fold (templated on the stage count
         // so the per-pixel r / dr / Gram-core arrays stay in registers).
         if (n_stages == 2)
-            gb_fstat_sym_fold<2>(M_partial, B0_all, B1_all, B0nc_all, B1nc_all, mask_sh,
+            gb_fstat_sym_fold<2>(N_partial, M_partial, A0_all, A1_all,
+                                 B0_all, B1_all, B0nc_all, B1nc_all, mask_sh,
                                  rpix_all, stage_stride, nchannels, M, N_sparse_t, nwords,
-                                 Dn, m_active, w0, data_idx, W_slab, project_real,
+                                 inv_Dn, m_active, w0, data_idx, W_slab, project_real,
                                  s_of, alpha);
         else
-            gb_fstat_sym_fold<4>(M_partial, B0_all, B1_all, B0nc_all, B1nc_all, mask_sh,
+            gb_fstat_sym_fold<4>(N_partial, M_partial, A0_all, A1_all,
+                                 B0_all, B1_all, B0nc_all, B1nc_all, mask_sh,
                                  rpix_all, stage_stride, nchannels, M, N_sparse_t, nwords,
-                                 Dn, m_active, w0, data_idx, W_slab, project_real,
+                                 inv_Dn, m_active, w0, data_idx, W_slab, project_real,
                                  s_of, alpha);
     }
     else if (tdi_type == 0)
@@ -7472,11 +7535,11 @@ void gb_signal_het_fstat_score_one_source(
                 gb_sighet_v5_r_dr(mrow_c, rp + (size_t) c * N_sparse_t,
                                   rp + (size_t) nchannels * N_sparse_t
                                      + (size_t) c * N_sparse_t,
-                                  b, N_sparse_t, Dn, &r1[st], &dr1[st]);
+                                  b, N_sparse_t, inv_Dn, &r1[st], &dr1[st]);
                 gb_sighet_v5_r_dr(mrow_c2, rp + (size_t) c2 * N_sparse_t,
                                   rp + (size_t) nchannels * N_sparse_t
                                      + (size_t) c2 * N_sparse_t,
-                                  b, N_sparse_t, Dn, &r2[st], &dr2[st]);
+                                  b, N_sparse_t, inv_Dn, &r2[st], &dr2[st]);
             }
             const size_t coef_i =
                 (((size_t) data_idx * nchannels + c) * nchannels + c2)
@@ -7585,7 +7648,7 @@ void gb_signal_het_fstat_score_one_source(
                 gb_sighet_v5_r_dr(mrow, rp + (size_t) c * N_sparse_t,
                                   rp + (size_t) nchannels * N_sparse_t
                                      + (size_t) c * N_sparse_t,
-                                  b, N_sparse_t, Dn, &r1[st], &dr1[st]);
+                                  b, N_sparse_t, inv_Dn, &r1[st], &dr1[st]);
             }
             const size_t coef_i = ((size_t) data_idx * nchannels + c)
                                   * W_slab * N_sparse_t
@@ -7887,16 +7950,18 @@ static inline bool gb_lookup_table_cs_dcs(const WDMLookupTableView &tab, const i
                                           double *c, double *s, double *dc, double *ds)
 {
     *c = 0.0; *s = 0.0; *dc = 0.0; *ds = 0.0;
-    double x = (f_norm - tab.f0) / tab.df;
+    const double inv_df = 1.0 / tab.df;
+    double x = (f_norm - tab.f0) * inv_df;
     if (!(x >= -1e-9) || !(x <= (double) (tab.FF - 1) + 1e-9)) return false;
     double sgn = 1.0;
     if (x < 0.0) { x = -x; sgn = -1.0; }
     if (x > (double) (tab.FF - 1)) { x = 2.0 * (double) (tab.FF - 1) - x; sgn = -1.0; }
     const double fl = floor(x);
     const double t = x - fl, u = 1.0 - t, t2 = t * t, t3 = t2 * t;
-    const double wf[4] = {u * u * u / 6.0, (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0,
-                          (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0, t3 / 6.0};
-    const double sc = sgn / tab.df;
+    const double sixth = 1.0 / 6.0;
+    const double wf[4] = {sixth * (u * u * u), sixth * (3.0 * t3 - 6.0 * t2 + 4.0),
+                          sixth * (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0), sixth * t3};
+    const double sc = sgn * inv_df;
     const double dw[4] = {-0.5 * u * u * sc, (1.5 * t2 - 2.0 * t) * sc,
                           (-1.5 * t2 + t + 0.5) * sc, 0.5 * t2 * sc};
     int tf[4];
@@ -8025,7 +8090,15 @@ static void gb_lookup_score_one_source(const GBLookupArgs &a, GBTDIonTheFly *tof
     CUDA_SYNC_THREADS;
 
     // ---- node stage: response at the control points -> splines --------------
-    tof->get_tdi_raw(tdi_cp, phi_un, params_here, t_cp, n, bin_i, nch);
+    if (cref)       // the carrier needs the reference phase only, not the response
+    {
+        for (int i = THREAD_START_X; i < n; i += BLOCK_INCR_X)
+            phi_un[i] = tof->get_phase_ref(t_cp[i], params_here, bin_i);
+    }
+    else
+    {
+        tof->get_tdi_raw(tdi_cp, phi_un, params_here, t_cp, n, bin_i, nch);
+    }
     CUDA_SYNC_THREADS;
     const double f0 = params_here[tof->f0_index];
     const double two_pi_f0 = 2.0 * M_PI * f0;
