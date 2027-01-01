@@ -5722,27 +5722,27 @@ static inline cmplx gb_sighet_v5_r_at(
 }
 
 
-// (r, dr) at one pixel. The branch structure is v4's centred difference
-// statement for statement -- same operands, same order, same divisions --
-// which is what makes the fold bit-identical rather than merely equal.
+// (r, dr) at one pixel: v4's centred difference, with the same operands in the same
+// order. v4 divides by the spacing Dn of the pixels; here its inverse comes from
+// outside the loop.
 CUDA_DEVICE
 static inline void gb_sighet_v5_r_dr(
     const unsigned long long *mrow, const double *rp_re, const double *rp_im,
-    int b, int N_sparse_t, double Dn, cmplx *r_out, cmplx *dr_out)
+    int b, int N_sparse_t, double inv_Dn, cmplx *r_out, cmplx *dr_out)
 {
     const cmplx r = gb_sighet_v5_r_at(mrow, rp_re, rp_im, b);
     cmplx d(0.0, 0.0);
     if (N_sparse_t >= 3) {
         if (b == 0)
-            d = (gb_sighet_v5_r_at(mrow, rp_re, rp_im, 1) - r) / Dn;
+            d = (gb_sighet_v5_r_at(mrow, rp_re, rp_im, 1) - r) * inv_Dn;
         else if (b == N_sparse_t - 1)
-            d = (r - gb_sighet_v5_r_at(mrow, rp_re, rp_im, b - 1)) / Dn;
+            d = (r - gb_sighet_v5_r_at(mrow, rp_re, rp_im, b - 1)) * inv_Dn;
         else
             d = (gb_sighet_v5_r_at(mrow, rp_re, rp_im, b + 1)
-               - gb_sighet_v5_r_at(mrow, rp_re, rp_im, b - 1)) / (2.0 * Dn);
+               - gb_sighet_v5_r_at(mrow, rp_re, rp_im, b - 1)) * (0.5 * inv_Dn);
     } else if (N_sparse_t == 2) {
         d = (gb_sighet_v5_r_at(mrow, rp_re, rp_im, 1)
-           - gb_sighet_v5_r_at(mrow, rp_re, rp_im, 0)) / Dn;
+           - gb_sighet_v5_r_at(mrow, rp_re, rp_im, 0)) * inv_Dn;
     }
     *r_out  = r;
     *dr_out = d;
@@ -6249,7 +6249,7 @@ void gb_signal_het_v5_score_one_source(
     // Index mapping, accumulation order and every arithmetic expression are
     // v4's. The ONLY change is that r and dr come from gb_sighet_v5_r_dr
     // (r_pix + one mask bit) instead of a materialised r_sparse/dr_sparse.
-    const double Dn = (double) stride;
+    const double inv_Dn = 1.0 / (double) stride;
     cmplx d_h_raw(0.0, 0.0);
     cmplx h_h_raw(0.0, 0.0);
 
@@ -6272,7 +6272,7 @@ void gb_signal_het_v5_score_one_source(
         gb_sighet_v5_r_dr(mask_sh + (size_t) (c * M + im) * nwords,
                           rpix_re + (size_t) c * N_sparse_t,
                           rpix_im + (size_t) c * N_sparse_t,
-                          b, N_sparse_t, Dn, &r, &dr);
+                          b, N_sparse_t, inv_Dn, &r, &dr);
         d_h_raw += A0_all[coef_i] * r + A1_all[coef_i] * dr;
     }
 
@@ -6304,7 +6304,7 @@ void gb_signal_het_v5_score_one_source(
                 gb_sighet_v5_r_dr(mask_sh + (size_t) (c * M + im) * nwords,
                                   rpix_re + (size_t) c * N_sparse_t,
                                   rpix_im + (size_t) c * N_sparse_t,
-                                  b, N_sparse_t, Dn, &r, &dr);
+                                  b, N_sparse_t, inv_Dn, &r, &dr);
                 const size_t coef_i = ((size_t) data_idx * nchannels + c) * a_stride
                                       + (size_t) m_local * N_sparse_t + b;
                 d_h_raw += A0_all[coef_i] * r + A1_all[coef_i] * dr;
@@ -6357,7 +6357,7 @@ void gb_signal_het_v5_score_one_source(
                 gb_sighet_v5_r_dr(mask_sh + (size_t) (c * M + im) * nwords,
                                   rpix_re + (size_t) c * N_sparse_t,
                                   rpix_im + (size_t) c * N_sparse_t,
-                                  b, N_sparse_t, Dn, &r[c], &dr[c]);
+                                  b, N_sparse_t, inv_Dn, &r[c], &dr[c]);
                 const size_t coef_i = ((size_t) data_idx * nchannels + c) * a_stride
                                       + (size_t) m_local * N_sparse_t + b;
                 d_h_raw += A0_all[coef_i] * r[c] + A1_all[coef_i] * dr[c];
@@ -6407,11 +6407,11 @@ void gb_signal_het_v5_score_one_source(
             gb_sighet_v5_r_dr(mask_sh + (size_t) (c * M + im) * nwords,
                               rpix_re + (size_t) c * N_sparse_t,
                               rpix_im + (size_t) c * N_sparse_t,
-                              b, N_sparse_t, Dn, &r_c, &dr_c);
+                              b, N_sparse_t, inv_Dn, &r_c, &dr_c);
             gb_sighet_v5_r_dr(mask_sh + (size_t) (c2 * M + im) * nwords,
                               rpix_re + (size_t) c2 * N_sparse_t,
                               rpix_im + (size_t) c2 * N_sparse_t,
-                              b, N_sparse_t, Dn, &r_c2, &dr_c2);
+                              b, N_sparse_t, inv_Dn, &r_c2, &dr_c2);
             const size_t coef_i =
                 (((size_t) data_idx * nchannels + c) * nchannels + c2)
                 * W_slab * N_sparse_t
@@ -6440,7 +6440,7 @@ void gb_signal_het_v5_score_one_source(
             gb_sighet_v5_r_dr(mask_sh + (size_t) (c * M + im) * nwords,
                               rpix_re + (size_t) c * N_sparse_t,
                               rpix_im + (size_t) c * N_sparse_t,
-                              b, N_sparse_t, Dn, &r, &dr);
+                              b, N_sparse_t, inv_Dn, &r, &dr);
             const size_t coef_i = ((size_t) data_idx * nchannels + c)
                                   * W_slab * N_sparse_t
                                   + (size_t) m_local * N_sparse_t + b;
@@ -6834,7 +6834,7 @@ static void gb_fstat_sym_fold(
     const cmplx *A0_all, const cmplx *A1_all,
     const cmplx *B0_all, const cmplx *B1_all, const cmplx *B0nc_all, const cmplx *B1nc_all,
     const unsigned long long *mask_sh, const double *rpix_all, size_t stage_stride,
-    int nchannels, int M, int N_sparse_t, int nwords, double Dn,
+    int nchannels, int M, int N_sparse_t, int nwords, double inv_Dn,
     const int *m_active, int w0, int data_idx, int W_slab, int project_real,
     const int *s_of, const cmplx *alpha)
 {
@@ -6858,7 +6858,7 @@ static void gb_fstat_sym_fold(
                                   rp + (size_t) c * N_sparse_t,
                                   rp + (size_t) nchannels * N_sparse_t
                                      + (size_t) c * N_sparse_t,
-                                  b, N_sparse_t, Dn, &rr[st][c], &dd[st][c]);
+                                  b, N_sparse_t, inv_Dn, &rr[st][c], &dd[st][c]);
         }
 #pragma unroll
         for (int c = 0; c < 3; ++c) {
@@ -7441,7 +7441,7 @@ void gb_signal_het_fstat_score_one_source(
     CUDA_SYNC_THREADS;
 
     // ---- bin-fold: the v5 folds generalized to the 4 filter (pairs) -------
-    const double Dn = (double) stride;
+    const double inv_Dn = 1.0 / (double) stride;
     for (int k = 0; k < GB_FSTAT_N_FILTERS; ++k) N_partial[k] = 0.0;
     for (int k = 0; k < GB_FSTAT_N_M_UPPER;  ++k) M_partial[k] = 0.0;
 
@@ -7466,7 +7466,7 @@ void gb_signal_het_fstat_score_one_source(
             gb_sighet_v5_r_dr(mrow, rp + (size_t) c * N_sparse_t,
                               rp + (size_t) nchannels * N_sparse_t
                                  + (size_t) c * N_sparse_t,
-                              b, N_sparse_t, Dn, &r, &dr);
+                              b, N_sparse_t, inv_Dn, &r, &dr);
             f_st[st] = A0_all[coef_i] * r + A1_all[coef_i] * dr;
         }
         if (n_stages == 2) {
@@ -7492,13 +7492,13 @@ void gb_signal_het_fstat_score_one_source(
             gb_fstat_sym_fold<2>(N_partial, M_partial, A0_all, A1_all,
                                  B0_all, B1_all, B0nc_all, B1nc_all, mask_sh,
                                  rpix_all, stage_stride, nchannels, M, N_sparse_t, nwords,
-                                 Dn, m_active, w0, data_idx, W_slab, project_real,
+                                 inv_Dn, m_active, w0, data_idx, W_slab, project_real,
                                  s_of, alpha);
         else
             gb_fstat_sym_fold<4>(N_partial, M_partial, A0_all, A1_all,
                                  B0_all, B1_all, B0nc_all, B1nc_all, mask_sh,
                                  rpix_all, stage_stride, nchannels, M, N_sparse_t, nwords,
-                                 Dn, m_active, w0, data_idx, W_slab, project_real,
+                                 inv_Dn, m_active, w0, data_idx, W_slab, project_real,
                                  s_of, alpha);
     }
     else if (tdi_type == 0)
@@ -7523,11 +7523,11 @@ void gb_signal_het_fstat_score_one_source(
                 gb_sighet_v5_r_dr(mrow_c, rp + (size_t) c * N_sparse_t,
                                   rp + (size_t) nchannels * N_sparse_t
                                      + (size_t) c * N_sparse_t,
-                                  b, N_sparse_t, Dn, &r1[st], &dr1[st]);
+                                  b, N_sparse_t, inv_Dn, &r1[st], &dr1[st]);
                 gb_sighet_v5_r_dr(mrow_c2, rp + (size_t) c2 * N_sparse_t,
                                   rp + (size_t) nchannels * N_sparse_t
                                      + (size_t) c2 * N_sparse_t,
-                                  b, N_sparse_t, Dn, &r2[st], &dr2[st]);
+                                  b, N_sparse_t, inv_Dn, &r2[st], &dr2[st]);
             }
             const size_t coef_i =
                 (((size_t) data_idx * nchannels + c) * nchannels + c2)
@@ -7636,7 +7636,7 @@ void gb_signal_het_fstat_score_one_source(
                 gb_sighet_v5_r_dr(mrow, rp + (size_t) c * N_sparse_t,
                                   rp + (size_t) nchannels * N_sparse_t
                                      + (size_t) c * N_sparse_t,
-                                  b, N_sparse_t, Dn, &r1[st], &dr1[st]);
+                                  b, N_sparse_t, inv_Dn, &r1[st], &dr1[st]);
             }
             const size_t coef_i = ((size_t) data_idx * nchannels + c)
                                   * W_slab * N_sparse_t
@@ -7938,16 +7938,18 @@ static inline bool gb_lookup_table_cs_dcs(const WDMLookupTableView &tab, const i
                                           double *c, double *s, double *dc, double *ds)
 {
     *c = 0.0; *s = 0.0; *dc = 0.0; *ds = 0.0;
-    double x = (f_norm - tab.f0) / tab.df;
+    const double inv_df = 1.0 / tab.df;
+    double x = (f_norm - tab.f0) * inv_df;
     if (!(x >= -1e-9) || !(x <= (double) (tab.FF - 1) + 1e-9)) return false;
     double sgn = 1.0;
     if (x < 0.0) { x = -x; sgn = -1.0; }
     if (x > (double) (tab.FF - 1)) { x = 2.0 * (double) (tab.FF - 1) - x; sgn = -1.0; }
     const double fl = floor(x);
     const double t = x - fl, u = 1.0 - t, t2 = t * t, t3 = t2 * t;
-    const double wf[4] = {u * u * u / 6.0, (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0,
-                          (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0, t3 / 6.0};
-    const double sc = sgn / tab.df;
+    const double sixth = 1.0 / 6.0;
+    const double wf[4] = {sixth * (u * u * u), sixth * (3.0 * t3 - 6.0 * t2 + 4.0),
+                          sixth * (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0), sixth * t3};
+    const double sc = sgn * inv_df;
     const double dw[4] = {-0.5 * u * u * sc, (1.5 * t2 - 2.0 * t) * sc,
                           (-1.5 * t2 + t + 0.5) * sc, 0.5 * t2 * sc};
     int tf[4];
