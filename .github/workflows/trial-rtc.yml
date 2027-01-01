@@ -1,0 +1,53 @@
+# A trial, not for merging: one kernel through NVRTC, the compiler behind cupy.RawModule.
+name: Trial of a raw kernel
+on:
+  push:
+    branches: [trial-raw-module]
+permissions:
+  contents: read
+concurrency:
+  group: trial-rtc-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  rtc:
+    name: NVRTC of CUDA ${{ matrix.cuda.major }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    strategy:
+      fail-fast: false
+      matrix:
+        cuda: [{ major: 12, minor: 4 }, { major: 13, minor: 0 }]
+    env:
+      V: ${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
+      CUDA: /usr/local/cuda-${{ matrix.cuda.major }}.${{ matrix.cuda.minor }}
+    steps:
+      - name: Compilers
+        run: |
+          dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
+          dnf install -y -q cuda-nvcc-$V libnvrtc-$V cuda-cuobjdump-$V cuda-nvdisasm-$V
+      - name: Sources
+        run: |
+          for r in GPUBackendTools lisa-analysis-tools; do
+            git clone -q -b device-lto https://github.com/lisa-analysis-tools/$r.git /src/$r
+          done
+          git clone -q -b trial-raw-module https://github.com/lisa-analysis-tools/GBGPU.git /src/GBGPU
+      - name: Compile
+        run: |
+          PY=/opt/python/cp312-cp312/bin/python
+          $PY /src/GBGPU/tools/raw_module.py /rtc /src/GPUBackendTools/src/gpubackendtools/cutils /src/lisa-analysis-tools/src/lisatools/cutils /src/GBGPU/src/gbgpu/cutils
+          ls $CUDA/include | head -50; ls -d $CUDA/include/cub $CUDA/include/cccl/cub || true
+          mkdir -p /out; ok=0
+          for a in 80 90; do
+            $PY /src/GBGPU/tools/rtc_trial.py $CUDA/lib64/libnvrtc.so.${{ matrix.cuda.major }} /rtc /out/raw-$a.cubin $a $CUDA/include $CUDA/include/cccl || ok=1
+            [ -f /out/raw-$a.cubin ] && $CUDA/bin/cuobjdump -sass /out/raw-$a.cubin > /out/raw-$a.sass
+            [ -f /out/raw-$a.sass ] && $PY /src/GBGPU/tools/sass_table.py /out/raw-$a.sass
+          done
+          exit $ok
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: raw-module-cuda${{ matrix.cuda.major }}
+          path: |
+            /out
+            /rtc
