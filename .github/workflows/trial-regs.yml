@@ -1,0 +1,49 @@
+# A trial, not for merging: registers that the response functions need when they are compiled on their own.
+name: Trial of the registers
+on:
+  push:
+    branches: [trial-raw-module]
+permissions:
+  contents: read
+concurrency:
+  group: trial-regs
+  cancel-in-progress: true
+jobs:
+  regs:
+    runs-on: ubuntu-latest
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    strategy:
+      fail-fast: false
+      matrix:
+        cuda: [{ major: 12, minor: 4 }, { major: 13, minor: 0 }]
+    env:
+      V: ${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
+      CUDA: /usr/local/cuda-${{ matrix.cuda.major }}.${{ matrix.cuda.minor }}
+    steps:
+      - name: Compilers
+        run: |
+          dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
+          dnf install -y -q gcc-toolset-13-gcc-c++ cuda-nvcc-$V cuda-cudart-devel-$V
+      - name: Registers
+        shell: bash
+        run: |
+          set -euo pipefail
+          U=https://github.com/lisa-analysis-tools
+          for i in 1 2 3; do git clone -q -b tidy $U/GPUBackendTools.git /gbt && break; sleep 15; done
+          for i in 1 2 3; do git clone -q -b tdi-fewer-evaluations $U/lisa-analysis-tools.git /lat && break; sleep 15; done
+          export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$CUDA/bin:$PATH
+          F=src/lisatools/cutils/lat_tdi_on_the_fly.cu
+          regs() {  # name of the variant; the sources are in /lat
+            for a in ${{ matrix.cuda.major == 12 && '70 75 80 86 90' || '75 80 86 90' }}; do
+              nvcc -ccbin g++ -std=c++17 -O3 -DNDEBUG -rdc=true -fPIC -c -D__CUDA_COMPILATION__ "--generate-code=arch=compute_$a,code=[compute_$a,sm_$a]" \
+                -Xptxas -v -I/lat/src/lisatools/cutils -I/gbt/src/gpubackendtools/cutils /lat/$F -o /tmp/x.o > /tmp/log 2>&1 || { tail -5 /tmp/log; return 0; }
+              echo "RESULT $1 sm_$a: $(awk '/Function properties for/{f=$NF} /Used [0-9]+ registers/{match($0,/Used [0-9]+/); print f, substr($0,RSTART+5,RLENGTH-5)}' /tmp/log | sed -E 's/_ZN18LISATDIonTheFlyGPU[0-9]+//; s/EP[^ ]*//; s/Ed[^ ]*//' | sort -k2,2nr | head -6 | tr '\n' ',')"
+            done
+          }
+          at() { git -C /lat checkout -q -f $1; }
+          at f990cc1; regs old
+          at a4313f9; regs c1
+          at b03860e; regs c3
+          at b03860e; perl -pi -e 's/^void LISATDIonTheFly::get_tdi_Xf_single\(/__noinline__ void LISATDIonTheFly::get_tdi_Xf_single(/; s/^void LISATDIonTheFly::get_tdi_Xf_single_cached\(/__noinline__ void LISATDIonTheFly::get_tdi_Xf_single_cached(/' /lat/$F; git -C /lat diff --stat | tail -1; regs c3-noinline
+          at b03860e; perl -0pi -e 's/#ifdef __CUDA_ARCH__\n    double sin_phase, cos_phase;\n    sincos\(phase, &sin_phase, &cos_phase\);\n#else\n(.*?)#endif\n/$1/s' /lat/$F; git -C /lat diff --stat | tail -1; regs c3-sin-and-cos
+          at b03860e; perl -0pi -e 's/(CUDA_DEVICE\n)cmplx LISATDIonTheFly::get_strain/$1__noinline__ cmplx LISATDIonTheFly::get_strain/' /lat/$F; git -C /lat diff --stat | tail -1; regs c3-strain-noinline
