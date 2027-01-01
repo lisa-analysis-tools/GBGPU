@@ -98,7 +98,10 @@ def num_slow_points(f0, fdot, fddot, T):
 
 def _num_samples(T, dt):
     """Number of whole time steps ``dt`` in ``T``. A tiny excess allows for the rounding of ``T / dt``."""
-    return int(T / dt + 1e-6)
+    number = int(T / dt + 1e-6)
+    if number < 1:
+        raise ValueError(f"T = {T} and dt = {dt} give no sample. Both are in seconds.")
+    return number
 
 
 def _no_effect(use_c_implementation):
@@ -196,7 +199,10 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         self.d_d = None
 
         if not isinstance(orbits, (Orbits, L1Orbits)):
-            raise ValueError("Expected an Orbits object")
+            raise ValueError(
+                f"GBGPU needs the orbits of LISA, not {type(orbits).__name__}. For example "
+                "GBGPU(orbits=EqualArmlengthOrbits()), with EqualArmlengthOrbits from lisatools.detector."
+            )
         self.orbits = orbits
 
         # Which devices hold the data. `None`: the CPU, or the current GPU.
@@ -499,6 +505,16 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         params = [self.xp.atleast_1d(self.xp.asarray(x, dtype=float)) for x in params]
         num_bin = max(len(x) for x in params)
         return self.xp.stack([self.xp.broadcast_to(x, (num_bin,)) for x in params])
+
+    def _from_table(self, params):
+        """The same from a table with one row for each binary."""
+        params = self.xp.asarray(params)
+        if params.shape[-1:] != (9,):
+            raise ValueError(
+                "The parameters need one row for each binary and 9 columns (amp, f0, fdot, fddot, phi0, "
+                f"iota, psi, lam, beta). Here the shape is {params.shape}."
+            )
+        return self._parameter_rows(params.T)
 
     def run_wave(
         self,
@@ -825,6 +841,10 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
     ):
         """Batched FD log-likelihood of GB templates against residual data.
 
+        Set the attribute ``d_d``, the product ``<d|d>`` of the data, before the first call.
+        ``psd`` is the INVERSE of the spectral density of the noise. With the density itself
+        every product with a template comes out as zero.
+
         The templates are those of :meth:`run_wave`. The inner products are
         ``<d|h> = 4 df sum_k conj(d_k) h_k psd_k`` and ``<h|h>`` (per channel
         for ``"AE"`` / ``"AET"``, over the full channel matrix for ``"XYZ"``), ``df = 1 / T``. Bins of a
@@ -884,16 +904,42 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         Raises:
             ValueError: If ``self.d_d`` is ``None``, or arrays are too short for one row.
             KeyError: For an unknown ``window`` or ``tdi_channel_setup``.
+
+        Example:
+            .. code-block:: python
+
+                import numpy as np
+                from lisatools.detector import EqualArmlengthOrbits
+                from lisatools.sensitivity import get_sensitivity
+                from gbgpu.gbgpu import GBGPU
+
+                orbits = EqualArmlengthOrbits(dt=600.0, linear_interp_setup=False, force_backend="cpu")
+                gb = GBGPU(orbits=orbits, force_backend="cpu")
+                T, dt = 3.15e7, 10.0
+                binary = np.array([1e-22, 4e-3, 1.7e-16, 0.0, 0.5, 1.1, 0.4, 4.6, 0.3])
+
+                # the data: A and E at the frequencies 0, 1/T, 2/T, ... up to 5 mHz
+                data = np.array(gb.inject_signal(*binary, fmax=5e-3, T=T, dt=dt))
+                f = np.arange(data.shape[1]) / T
+                inverse = np.zeros(data.shape)
+                inverse[:, 1:] = 1 / get_sensitivity(f[1:], sens_fn="A1TDISens", stochastic_params=(T,))
+
+                many = np.tile(binary, (1000, 1))  # one row for each binary
+                many[:, 1] += np.linspace(-1, 1, 1000) / T
+                gb.d_d = 4 / T * np.sum(np.abs(data) ** 2 * inverse)
+                ll = gb.get_ll(many, data, inverse, T=T, dt=dt)  # 0 would be a perfect template
         """
         _no_effect(use_c_implementation)
         if self.d_d is None:
             raise ValueError(
-                "self.d_d attribute must be set before computing log-Likelihood. This attribute is the data with data inner product (<d|d>)."
+                "Set the attribute d_d first, the product <d|d> of the data with themselves. With the "
+                "channels A and E it is 4 / T * np.sum(np.abs(data) ** 2 * psd), where psd is the INVERSE "
+                "of the spectral density, as in this call. d_d = 0.0 leaves out this constant."
             )
         self._use_main_device()
         xp, num_samples = self.xp, _num_samples(T, dt)
         T = num_samples * dt
-        params = self._parameter_rows(xp.asarray(params).T)
+        params = self._from_table(params)
         self.num_bin = num_bin = params.shape[1]
         read = self._data_reader(data_minus_template, psd, tdi_channel_setup, num_bin, start_freq_ind,
                                  data_index, noise_index, data_length, data_splits)
@@ -1209,7 +1255,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         self._use_main_device()
         xp, num_samples = self.xp, _num_samples(T, dt)
         T = num_samples * dt
-        params = self._parameter_rows(xp.asarray(params).T)
+        params = self._from_table(params)
         self.num_bin = num_bin = params.shape[1]
 
         for one in [templates] if isinstance(templates, xp.ndarray) else templates:
@@ -1301,7 +1347,7 @@ class GBGPUBase(GBGPUParallelModule, abc.ABC):
         self._use_main_device()
         xp, num_samples = self.xp, _num_samples(T, dt)
         T = num_samples * dt
-        params = [self._parameter_rows(xp.asarray(p).T) for p in (params_remove, params_add)]
+        params = [self._from_table(p) for p in (params_remove, params_add)]
         self.num_bin = num_bin = params[1].shape[1]
         read = self._data_reader(data_minus_template, psd, tdi_channel_setup, num_bin, start_freq_ind,
                                  data_index, noise_index, data_length, data_splits)

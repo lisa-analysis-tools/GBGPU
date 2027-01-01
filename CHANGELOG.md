@@ -17,7 +17,7 @@ F-statistics, and many data sets and noise curves in one call.
 
 - **Python 3.12 or newer** is required.
 - **`GBGPU` needs orbits:** `GBGPU(orbits=EqualArmlengthOrbits())`, from `lisatools.detector`. It used
-  to make them itself. To save memory, call `orbits.configure(dt=600.0)` first.
+  to make them itself. To save memory, write `EqualArmlengthOrbits(dt=600.0, linear_interp_setup=False)`.
 - **`get_ll` has other arguments.** The parameters have one row for each binary, not one column. The
   data are given as data minus template. The noise is the inverse of the spectral density. The
   documentation of the method has the shapes.
@@ -61,6 +61,8 @@ F-statistics, and many data sets and noise curves in one call.
 - The kernels for the table, the signal heterodyne and the response are faster. (#41, `asasli`)
 - The F-statistic on a grid takes two thirds of the time on a CPU. The results differ by rounding.
 - `gbgpu.has_backend` answers for `"cuda"` and `"gpu"`, and `gbgpu.get_first_backend` takes a list.
+- Errors say what to do when the orbits, `d_d` or a column of the parameters are missing, and when `T` is not in
+  seconds. The documentation of `get_ll` has an example.
 - The constants come from `lisaconstants` 2.0.2. Waveforms change in the last digits.
 - If the installed lisatools has other C++ headers than those of the build, an error says so. It gave
   wrong numbers or a crash. (#49)

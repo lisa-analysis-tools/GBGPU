@@ -1,5 +1,7 @@
 """Things that failed, or changed the input, before."""
 
+import inspect
+import textwrap
 import unittest
 
 import numpy as np
@@ -43,6 +45,42 @@ class BackendTest(unittest.TestCase):
     @unittest.skipIf(gbgpu.has_backend("gpu"), "the default is a GPU, and so must the orbits be")
     def test_a_backend_is_found_without_asking(self):
         self.assertEqual(GBGPU(orbits=small_orbits()).backend.name, "gbgpu_cpu")
+
+
+class MessagesTest(unittest.TestCase):
+    """The errors say what to do."""
+
+    def setUp(self):
+        self.gb = GBGPU(orbits=small_orbits(), force_backend="cpu")
+        self.source = np.array([1e-22, 4e-3, 1.7e-16, 0.0, 0.5, 1.1, 0.4, 4.6, 0.3])
+
+    def test_what_is_missing(self):
+        with self.assertRaisesRegex(ValueError, "EqualArmlengthOrbits from lisatools.detector"):
+            GBGPU(force_backend="cpu")
+        data = np.zeros((2, 100), dtype=complex)
+        with self.assertRaisesRegex(ValueError, "INVERSE"):
+            self.gb.get_ll(self.source, data, np.ones((2, 100)))
+
+    def test_years_in_place_of_seconds(self):
+        with self.assertRaisesRegex(ValueError, "in seconds"):
+            self.gb.run_wave(*self.source, T=1.0, dt=10.0)
+
+    def test_the_table_of_parameters(self):
+        self.gb.d_d = 0.0
+        data = np.zeros((2, 100), dtype=complex)
+        table = np.tile(self.source, (4, 1))
+        self.assertEqual(self.gb.get_ll(table, data, np.ones((2, 100)), T=1e6, N=64).shape, (4,))
+        with self.assertRaisesRegex(ValueError, r"one row for each binary.*\(9, 4\)"):
+            self.gb.get_ll(table.T, data, np.ones((2, 100)), T=1e6, N=64)
+
+    def test_the_example_of_get_ll(self):
+        example = inspect.getdoc(GBGPU.get_ll).split(".. code-block:: python\n")[1]
+        names = {}
+        exec(textwrap.dedent(example), names)
+        self.assertEqual(names["ll"].shape, (1000,))
+        self.assertLess(names["ll"].max(), 0.0)
+        self.assertGreater(names["ll"].max(), -0.1)  # in the middle, close to the binary of the data
+        self.assertLess(names["ll"].min(), -100.0)
 
 
 class InjectionTest(unittest.TestCase):
