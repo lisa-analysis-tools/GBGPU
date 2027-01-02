@@ -1,7 +1,7 @@
 #!/bin/bash
 # How much faster is the GPU code of a global fit if nvcc may optimize across source files, and if the
-# kernels no longer repeat calculations? Times every call that costs time on the GPU in a long run,
-# with the settings of the launchers, for each variant of the code.
+# kernels no longer repeat calculations, copy no objects and need fewer registers? Times every call that
+# costs time on the GPU in a long run, with the settings of the launchers, for each variant of the code.
 #
 #   bash gpu_speed.sh WORKDIR        (the three .py files must lie next to it)
 #
