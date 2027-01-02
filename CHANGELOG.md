@@ -56,6 +56,10 @@ F-statistics, and many data sets and noise curves in one call.
   direct way. The first tutorial, `examples/GBGPU_tutorial.ipynb`, is new too: it runs again, and a test
   runs its cells. The README is new.
 - Backends for CUDA 13.
+- A backend for JAX: `GBWDMComputations(..., force_backend="jax")`. It has the likelihood, swaps and templates in the
+  wavelet domain with the numbers of the C++ code, and two new methods, `get_ll_grad_wdm` and `hessian_wdm`: the
+  gradient and the second derivatives of the log-likelihood by automatic differentiation. The page on JAX in the
+  documentation has an example. `import gbgpu` does not load JAX.
 
 ### Changed
 
