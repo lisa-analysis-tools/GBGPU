@@ -14,6 +14,7 @@ import numpy as np
 import gbgpu
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
 HAVE_JAX = importlib.util.find_spec("jax") is not None
 
 
@@ -67,7 +68,8 @@ class TableTest(unittest.TestCase):
 
         for name in ("GBComputationGroupWrap", "GBTDIonTheFlyWrap"):
             cpp, jax = (getattr(gbgpu.get_backend(b), name) for b in ("cpu", "jax"))
-            names = {n for n in dir(cpp) if not n.startswith("_")} - {"get_buffer_size", "get_fd_buffer_size"}
+            names = {n for n in dir(cpp) if not n.startswith("_") and callable(getattr(cpp, n))}
+            names -= {"get_buffer_size", "get_fd_buffer_size"}       # for the work arrays of the C++ code
             self.assertGreater(len(names), 1)
             self.assertEqual(names - set(dir(jax)), set(), name)
         group = gbgpu.get_backend("jax").GBComputationGroupWrap()
@@ -83,6 +85,8 @@ class TableTest(unittest.TestCase):
         from gbgpu.jax.wdm.fast_inner_heterodyne import ALPHA_HET_NARROW, ALPHA_HET_WIDE, ALPHA_TD
         from gbgpu.jax.wdm.heterodyne_kernels import (TDI_AE, TDI_AET, TDI_XYZ, gb_wdm_het_get_ll_grad_jax,
                                                       gb_wdm_het_hessian_jax, gb_wdm_het_swap_ll_grad_jax)
+        from gbgpu.jax.wdm.kernels import gb_wdm_get_ll_jax
+        from gbgpu.jax.wdm.signal_het_kernels import gb_signal_het_fd_centered_jax
         from lisatools.jax.wdm import chunked_het
 
         self.assertIs(gb_wdm_het_get_ll_jax, chunked_het.wdm_het_get_ll_jax)
@@ -90,7 +94,8 @@ class TableTest(unittest.TestCase):
         self.assertEqual((ALPHA_TD, ALPHA_HET_WIDE, ALPHA_HET_NARROW), (0.02, 0.01, 0.05))
         for function in (gb_run_wave_tdi, run_wave_tdi, fast_wdm_inner_heterodyne_jax, gb_chunk_fd_to_wdm_jax,
                          gb_wdm_het_fill_global_jax, gb_wdm_het_swap_ll_jax, gb_wdm_het_get_ll_grad_jax,
-                         gb_wdm_het_hessian_jax, gb_wdm_het_swap_ll_grad_jax):
+                         gb_wdm_het_hessian_jax, gb_wdm_het_swap_ll_grad_jax, gb_wdm_get_ll_jax,
+                         gb_signal_het_fd_centered_jax):
             self.assertTrue(callable(function))
 
 
