@@ -13,7 +13,7 @@ src = open(f"{folder}/kernel.cu").read().encode()
 assert rtc.nvrtcCreateProgram(C.byref(prog), src, b"kernel.cu", 0, None, None) == 0
 name = b"gb_run_wave_tdi_kernel"
 assert rtc.nvrtcAddNameExpression(prog, name) == 0
-opts = [f"-arch=sm_{arch}", "-std=c++17", "-default-device", *[f"-I{i}" for i in inc], f"-I{folder}"]
+opts = ["-Xptxas", "-v", f"-arch=sm_{arch}", "-std=c++17", "-default-device", *[f"-I{i}" for i in inc], f"-I{folder}"]
 arr = (C.c_char_p * len(opts))(*[o.encode() for o in opts])
 t = time.time()
 code = rtc.nvrtcCompileProgram(prog, len(opts), arr)
@@ -24,7 +24,7 @@ log = C.create_string_buffer(n.value)
 rtc.nvrtcGetProgramLog(prog, log)
 text = log.value.decode()
 lines = [x for x in text.splitlines() if "error" in x]
-print("\n".join(text.splitlines()[:80]))
+print(text)
 print(len(lines), "lines with error")
 if code:
     sys.exit(1)

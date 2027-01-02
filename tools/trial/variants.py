@@ -5,7 +5,7 @@
 pointers   the four fast kernels get the objects through pointers to global memory, as before 24 December
 constant   they read the objects where they are, in constant memory, without a copy for each thread
 direct     amplitude and phase of the galactic binary are called by name, and can be inlined
-bounds=N   the step and the F-statistic have to leave room for N blocks of 128 threads on a multiprocessor
+bounds=N   the step, the F-statistic and the TDI on the fly have to leave room for N blocks of 128 threads on a multiprocessor
 """
 import re
 import sys
@@ -51,7 +51,7 @@ for w in words:
                      (r'(#include "lat_tdi_on_the_fly.hh"\n)', r'\1#include "gb_tdi_on_the_fly.hh"\n', 1)])
     elif w.startswith("bounds="):
         n = w.split("=")[1]
-        change(main, [(r"CUDA_KERNEL\n(void gb_signal_het_(?:v5|fstat)_get_ll_kernel\()",
-                       r"__global__ __launch_bounds__(NUM_THREADS_HERE, %s)\n\1" % n, 2)])
+        change(main, [(r"CUDA_KERNEL\n(void gb_(?:signal_het_v5_get_ll|signal_het_fstat_get_ll|run_wave_tdi)_kernel\()",
+                       r"__global__ __launch_bounds__(NUM_THREADS_HERE, %s)\n\1" % n, 3)])
     elif w != "now":
         sys.exit(f"what is {w}?")

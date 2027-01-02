@@ -23,9 +23,11 @@ jobs:
           - { name: pointers, words: pointers }
           - { name: constant, words: constant }
           - { name: direct, words: direct }
-          - { name: direct-constant, words: direct constant }
-          - { name: bounds3, words: direct constant bounds=3 }
-          - { name: bounds4, words: direct constant bounds=4 }
+          - { name: both, words: direct constant }
+          - { name: now-3-blocks, words: bounds=3 }
+          - { name: now-4-blocks, words: bounds=4 }
+          - { name: both-3-blocks, words: direct constant bounds=3 }
+          - { name: both-4-blocks, words: direct constant bounds=4 }
           - { name: raw, words: "" }
     env:
       V: "12-4"

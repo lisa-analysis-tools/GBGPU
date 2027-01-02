@@ -8,10 +8,10 @@ CUB=/cupy/cupy/_core/include/cupy/_cccl; LIB=$(find /nvrtc -name 'libnvrtc.so.*'
 for d in raw raw-direct; do
     $PY $HERE/raw_module.py /b/$d $GBT $LAT $GB $([ $d = raw-direct ] && echo direct)
     for a in 80 90; do
-        $PY $HERE/rtc_trial.py $LIB /b/$d /b/$d-$a.cubin $a $CUB/cub $CUB/thrust $CUB/libcudacxx > /out/$d-$a.log 2>&1 || { tail -5 /out/$d-$a.log; continue; }
-        cuobjdump -elf /b/$d-$a.cubin > /b/elf.txt; cuobjdump -sass /b/$d-$a.cubin > /b/sass.txt
-        echo "RESULT $d sm_$a"; $PY $HERE/table.py read /b/elf.txt /b/sass.txt /out/$d.whole.sm_$a.json
-        gzip -c /b/sass.txt > /out/$d.whole.sm_$a.sass.txt.gz
+        id=$d.whole.sm_$a
+        $PY $HERE/rtc_trial.py $LIB /b/$d /b/$id.cubin $a $CUB/cub $CUB/thrust $CUB/libcudacxx > /out/$id.log 2>&1 || { tail -5 /out/$id.log; continue; }
+        cuobjdump -sass /b/$id.cubin > /b/sass.txt
+        echo "RESULT $id"; $PY $HERE/table.py read /out/$id.log /b/sass.txt /out/$id.json; gzip -c /b/sass.txt > /out/$id.sass.txt.gz
     done
 done
 exit 0
