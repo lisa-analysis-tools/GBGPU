@@ -43,16 +43,15 @@ signal-heterodyne port) have all landed. Current layout (details in
   (band engines), `cutils/__init__.py` (backends), `parallelbase.py`
   (`GBGPUParallelModule`; `utils/parallelbase.py` and `wdm_het.py` are
   re-export shims).
-- **JAX** (`gbgpu/jax/`): the backend `gbgpu_jax` (`backend.py`, registered by name; JAX
-  is imported when it is first asked for). As in C++, the kernels are in LAT and take the
-  source as an argument (`lisatools.jax.wdm.chunked_het`, `lisatools.jax.response`);
-  GBGPU has the source (`sources.ucb.JaxUCBSource`) and the bindings
-  (`wrappers.GBTDIonTheFlyWrapJAX`, `wdm.computation_group.GBComputationGroupWrapJAX`).
-  `wdm.heterodyne_kernels`, `wdm.fast_inner_heterodyne` and `tdi_on_the_fly` only give the
-  LAT functions their old names. It has the chunked-het likelihood, swaps and templates,
-  and the derivatives (`get_ll_grad_wdm`, `hessian_wdm`), which C++ does not have. Other
-  methods raise; a new method of the C++ group needs a JAX version or a line in
-  `NOT_IN_JAX` (`tests/test_jax_backend.py` checks the names and the numbers).
+- **JAX** (`gbgpu/jax/`): `sources.ucb.JaxUCBSource`, `tdi_on_the_fly`,
+  `wdm.{kernels, heterodyne_kernels, fast_inner_heterodyne, signal_het_kernels}`.
+  These import generic infrastructure absolutely from
+  `lisatools.jax.{response,wdm,orbits}` -- there is NO `gbgpu.jax.base` etc.
+  No `gbgpu_jax` backend is registered; `jax/wrappers.py` and
+  `jax/wdm/computation_group.py` (`GBComputationGroupWrapJAX`) are unwired
+  adapters, and the SOBBH JAX pieces moved to BBHx
+  (`bbhx.jax.sources.sobbh`; `gbgpu.jax.tdi_on_the_fly.sobbh_run_wave_tdi`
+  still imports the removed `gbgpu.jax.sources.sobbh`).
 
 **Production GB likelihood (9mo / 12mo global fits).** LAT builds a
 `GBWDMComputations` and wraps it with `GBSignalHetComputations.for_band_engine`
