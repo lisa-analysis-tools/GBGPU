@@ -142,8 +142,7 @@ class TwoQuadraturePhaseMaxMixin:
     ``_QUAD_SIGN_*`` constants), so one call carries both quadratures.
     Fused and two-call agree exactly in exact arithmetic and to float
     rounding (~1e-12 relative) in practice -- parity pinned by GBGPU
-    ``tests/test_phase_max_fused.py``. An engine that stashes ``None``
-    (e.g. the JAX chunked backend) falls back to the legacy second
+    ``tests/test_phase_max_fused.py``. An engine that stashes ``None`` falls back to the legacy second
     evaluation at ``phi0 + pi/2``; ``h_h`` is phase-invariant so it is
     never recomputed on either path.
 
@@ -436,9 +435,8 @@ class BandLikelihoodEngine(Protocol):
 
         Returns ``(num_proposals, nparams)``. The FD engine computes it through
         ``GBFDComputations.get_ll_grad_fd``; the WDM engine forwards to the comp's
-        ``get_ll_grad_wdm``, whose C++ chunked-het kernel is not bound in GBGPU (only a
-        JAX backend would answer). The
-        compute backend (C++ central-FD vs JAX autograd) is fixed at
+        ``get_ll_grad_wdm``, which needs a comp with ``force_backend="jax"``. The
+        compute backend is fixed at
         engine construction; per the sprint-wide rule there is no
         runtime ``backend=`` kwarg.
         """
@@ -461,9 +459,8 @@ class BandLikelihoodEngine(Protocol):
 
         Returns ``(num_proposals, nparams, nparams)``. When
         ``psd_fix=True`` returns ``M = |-H|`` ready to feed to a NUTS
-        sampler as a mass matrix. No current engine answers: the FD engine raises
-        ``NotImplementedError``, and the WDM engine needs a comp with ``hessian_wdm``,
-        which neither the chunked comps nor the sig-het wrapper's delegate define.
+        sampler as a mass matrix. The WDM engine needs a comp with ``force_backend="jax"``;
+        it raises ``NotImplementedError`` with any other, and so does the FD engine.
         """
         ...
 
@@ -1197,10 +1194,9 @@ class WDMBandLikelihoodEngine(TwoQuadraturePhaseMaxMixin):
     # Both are probed on ``gb_comps`` at call time so a missing method
     # fails loudly rather than silently masking a config bug.
     # ``get_ll_grad_wdm`` exists on every chunked-het comp
-    # (lisatools.chunked_het.WDMComputationsBase), but its C++ kernel is not
-    # bound in GBGPU, so only a JAX backend answers. ``hessian_wdm`` exists
-    # on no current comp: GBWDMComputations fails the probe, and the sig-het
-    # wrapper passes it but its delegate has none (AttributeError).
+    # (lisatools.chunked_het.WDMComputationsBase), and ``hessian_wdm`` with it.
+    # There is no C++ kernel for them, so a comp raises NotImplementedError
+    # unless it was made with force_backend="jax".
 
     def _require_chunked_het(self, method_name: str):
         """Raise ``NotImplementedError`` unless ``gb_comps`` has ``method_name``."""
@@ -1228,11 +1224,11 @@ class WDMBandLikelihoodEngine(TwoQuadraturePhaseMaxMixin):
         """Per-source gradient of ``L = <d|h> - 0.5 <h|h>`` w.r.t. params.
 
         Returns ``(num_proposals, nparams)`` -- one row per source.
-        The compute backend (C++ central-FD vs JAX autograd) is fixed
+        The compute backend is fixed
         at the ``GBWDMComputations``'s construction-time
         ``force_backend``; per the sprint-wide rule no ``backend=``
-        runtime kwarg is taken. The GBGPU C++ backends do not bind the chunked-het
-        gradient kernel, so on CPU / CUDA the comp raises. No production caller.
+        runtime kwarg is taken. It has to be ``"jax"``: on CPU / CUDA the comp raises
+        ``NotImplementedError``. No production caller.
         ``N_vals``, ``param_eps``, ``chunk`` and ``waveform_kwargs`` are ignored.
 
         Raises:
@@ -1250,7 +1246,6 @@ class WDMBandLikelihoodEngine(TwoQuadraturePhaseMaxMixin):
             data_index=data_index, noise_index=noise_index,
         )
 
-    # Raises today; kept for the gradient move. See docs/source/general/todos.rst
     def hessian(
         self,
         buffer_aca: AnalysisContainerArray,
@@ -1268,10 +1263,8 @@ class WDMBandLikelihoodEngine(TwoQuadraturePhaseMaxMixin):
 
         Returns ``(num_proposals, nparams, nparams)``. When
         ``psd_fix=True`` returns ``M = |−H|`` (eigendecompose +
-        ``|lambda|``), ready to feed to ``NUTSSampler(metric=M)``. No current comp
-        implements ``hessian_wdm``: a :class:`gbgpu.gbcomps.GBWDMComputations` fails the
-        probe (``NotImplementedError``) and the sig-het wrapper's forward hits a delegate
-        without the method (``AttributeError``).
+        ``|lambda|``), ready to feed to ``NUTSSampler(metric=M)``. Needs a comp with
+        ``force_backend="jax"``, as :meth:`get_ll_grad`; others raise ``NotImplementedError``.
         """
         self._require_chunked_het("hessian_wdm")
         del N_vals, waveform_kwargs

@@ -2763,9 +2763,8 @@ class GBSignalHetComputations(FastLISAResponseParallelModule):
     def get_ll_grad_wdm(self, *args, **kwargs):
         """Likelihood gradient through the chunked delegate.
 
-        :meth:`lisatools.chunked_het.WDMComputationsBase.get_ll_grad_wdm` dispatches to the
-        backend's ``gb_wdm_het_get_ll_grad``, which the GBGPU C++ backends do not bind, so
-        this raises on CPU / CUDA. No production caller.
+        :meth:`lisatools.chunked_het.WDMComputationsBase.get_ll_grad_wdm` needs the JAX
+        backend, so this raises ``NotImplementedError`` on CPU / CUDA. No production caller.
 
         Args:
             *args: Forwarded to the delegate.
@@ -2776,9 +2775,8 @@ class GBSignalHetComputations(FastLISAResponseParallelModule):
         """
         return self.chunked.get_ll_grad_wdm(*args, **kwargs)
 
-    # Raises today; kept for the gradient move. See docs/source/general/todos.rst
     def hessian_wdm(self, *args, **kwargs):
-        """Forward to the delegate's ``hessian_wdm`` (which does not exist on the chunked comps)."""
+        """Second derivatives through the chunked delegate; needs the JAX backend, as :meth:`get_ll_grad_wdm`."""
         return self.chunked.hessian_wdm(*args, **kwargs)
 
     #: ``SIGHET_INFOMAT_ENGINE`` values: unset / empty / ``default`` (the routes below)
@@ -3022,9 +3020,9 @@ class GBSignalHetComputations(FastLISAResponseParallelModule):
                 noise_index=noise_index, **kwargs)
             self.d_h_out = self.chunked.d_h_out
             self.h_h_out = self.chunked.h_h_out
-            # Fused quadrature (comp-normalized by the delegate; None on
-            # backends without the fused output, e.g. JAX -> the engine
-            # mixin falls back to the two-call path).
+            # Fused quadrature (comp-normalized by the delegate; None
+            # without the fused output -> the engine mixin falls back to
+            # the two-call path).
             self.d_h_im_out = getattr(self.chunked, "d_h_im_out", None)
             return ll
         # Slot -> reference lookup stays ON DEVICE. The old path did

@@ -1,20 +1,14 @@
-"""JAX implementations of GB-specific waveform / WDM / heterodyne machinery.
+"""Galactic binaries in JAX: the backend ``gbgpu_jax`` and its source.
 
-Absorbed from ``fastlisaresponse.jax`` at Phase 3F of the sprint reorg.
-Subpackages:
+* :mod:`gbgpu.jax.backend`: the backend. ``force_backend="jax"`` takes it.
+* :mod:`gbgpu.jax.sources`: the source, :class:`~gbgpu.jax.sources.ucb.JaxUCBSource`.
+* :mod:`gbgpu.jax.wrappers` and :mod:`gbgpu.jax.wdm.computation_group`: the classes with the interface of the
+  C++ ones.
+* :mod:`gbgpu.jax.tdi_on_the_fly` and :mod:`gbgpu.jax.wdm`: functions for JAX users.
 
-* :mod:`gbgpu.jax.sources` — JAX source classes (:class:`~gbgpu.jax.sources.ucb.JaxUCBSource`).
-* :mod:`gbgpu.jax.wdm`     — WDM-domain JAX kernels (``gb_wdm_*``, ``gb_wdm_het_*``).
-
-Modules imported on demand (not by this package): :mod:`gbgpu.jax.tdi_on_the_fly` (the
-functional TDI-on-the-fly kernels, e.g. ``gb_run_wave_tdi``), :mod:`gbgpu.jax.wrappers`
-and :mod:`gbgpu.jax.wdm.computation_group` / :mod:`gbgpu.jax.wdm.signal_het_kernels`.
-
-Generic LISA-physics JAX (response, orbits, WDM lookup tables) lives in
-:mod:`lisatools.jax` (LISAanalysistools). Subpackage import is gated on
-``import jax``: without JAX, ``gbgpu.jax`` imports with an empty ``__all__``. GBGPU
-registers no ``gbgpu_jax`` backend, and the 9mo / 12mo global-fit runs do not import this
-package (their GB likelihoods run on the C++ / CUDA backends).
+What is the same for every source is in :mod:`lisatools.jax`, as the C++ templates are in lisatools: the orbits, the
+response, and the chunked heterodyne with its derivatives. Importing this package imports JAX, and ``import gbgpu``
+does not import this package. Without JAX it imports with an empty ``__all__``.
 """
 from __future__ import annotations
 
