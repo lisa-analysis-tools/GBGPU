@@ -72,7 +72,7 @@ class TableTest(unittest.TestCase):
             self.assertEqual(names - set(dir(jax)), set(), name)
         group = gbgpu.get_backend("jax").GBComputationGroupWrap()
         for name in NOT_IN_JAX:
-            with self.assertRaisesRegex(NotImplementedError, f"{name} is not available in the JAX backend of GBGPU"):
+            with self.assertRaisesRegex(NotImplementedError, f"{name} is not available in the JAX backend of gbgpu"):
                 getattr(group, name)()
         self.assertNotIn("gb_wdm_het_get_ll", NOT_IN_JAX)
 

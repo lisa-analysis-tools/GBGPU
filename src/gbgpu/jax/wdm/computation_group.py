@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from lisatools.jax.backend import not_in_jax
 from lisatools.jax.response.base import JaxAmpPhaseSource
 from lisatools.jax.response.tdi_on_the_fly import copy_into as _copy_into
 from lisatools.jax.wdm.computation_group import WDMHetComputationGroupJAX
@@ -30,17 +31,6 @@ from .kernels import (
     gb_wdm_get_ll_jax,
     gb_wdm_swap_ll_jax,
 )
-
-
-def _not_in_jax(name):
-    """A method that says that JAX does not have it, when it is called."""
-    def method(self, *args, **kwargs):
-        raise NotImplementedError(
-            f"{name} is not available in the JAX backend of GBGPU. "
-            "Use force_backend='cpu' or one of the CUDA backends here.")
-    method.__name__ = name
-    method.__doc__ = "Not written in JAX: raises ``NotImplementedError``."
-    return method
 
 
 #: The methods of the C++ class that have no JAX version.
@@ -169,4 +159,4 @@ class GBComputationGroupWrapJAX(WDMHetComputationGroupJAX):
 
 
 for _name in NOT_IN_JAX:
-    setattr(GBComputationGroupWrapJAX, _name, _not_in_jax(_name))
+    setattr(GBComputationGroupWrapJAX, _name, not_in_jax(_name, "gbgpu"))
