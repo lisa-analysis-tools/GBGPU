@@ -236,6 +236,15 @@ GBTDIonTheFly::~GBTDIonTheFly()
 // =============================================================================
 
 #ifdef __CUDACC__
+// The step at fixed dimension, the F-statistic and the TDI on the fly use up to 255 registers a thread, with which only
+// 2 blocks of 128 threads fit on a multiprocessor. -DGB_STEP_MIN_BLOCKS=4 makes the compiler stay below 128 registers.
+// It needs link-time optimization, because the functions that are called from another file must stay below as well.
+#ifdef GB_STEP_MIN_BLOCKS
+#define GB_STEP_BOUNDS __launch_bounds__(NUM_THREADS_HERE, GB_STEP_MIN_BLOCKS)
+#else
+#define GB_STEP_BOUNDS
+#endif
+
 // The kernels take Orbits and TDIConfig by value (KERNEL_OBJECT in Detector.hpp of lisatools): constant memory,
 // nothing to allocate for a call, safe with several GPUs in threads, and possible in a CUDA graph.
 __device__
@@ -460,7 +469,7 @@ static void gb_fit_uniform_cubic_splines(
 }
 
 #ifdef __CUDACC__
-CUDA_KERNEL
+CUDA_KERNEL GB_STEP_BOUNDS
 void gb_run_wave_tdi_kernel(KERNEL_OBJECT Orbits orbits, KERNEL_OBJECT TDIConfig tdi_config,
     double T_val, double t_ref_val,
     int buffer_length, cmplx *tdi_channels_arr,
@@ -6385,7 +6394,7 @@ void gb_signal_het_v5_score_one_source(
 
 
 #ifdef __CUDACC__
-CUDA_KERNEL
+CUDA_KERNEL GB_STEP_BOUNDS
 void gb_signal_het_v5_get_ll_kernel(
     KERNEL_OBJECT Orbits orbits, KERNEL_OBJECT TDIConfig tdi_config, double T_val, double t_ref_val,
     double *d_h_out, double *h_h_out,
@@ -7634,7 +7643,7 @@ void gb_signal_het_fstat_score_one_source(
 
 
 #ifdef __CUDACC__
-CUDA_KERNEL
+CUDA_KERNEL GB_STEP_BOUNDS
 void gb_signal_het_fstat_get_ll_kernel(
     KERNEL_OBJECT Orbits orbits, KERNEL_OBJECT TDIConfig tdi_config, double T_val, double t_ref_val,
     double *N_out, double *M_out,
@@ -8335,10 +8344,12 @@ static void gb_lookup_score_one_source(const GBLookupArgs &a, GBTDIonTheFly *tof
 // Blocks per multiprocessor that the compiler makes room for. With 4 blocks of 128 threads
 // each thread has 128 registers. For the V100, Turing and A100 GPUs the response function
 // that this kernel calls needs up to 138, and the linker refuses; 3 blocks leave 168.
+#ifndef GB_LOOKUP_MIN_BLOCKS
 #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 860)
 #define GB_LOOKUP_MIN_BLOCKS 3
 #else
 #define GB_LOOKUP_MIN_BLOCKS 4
+#endif
 #endif
 template <int Mode>
 __global__ __launch_bounds__(NUM_THREADS_HERE, GB_LOOKUP_MIN_BLOCKS)
