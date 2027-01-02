@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [{ major: 12, minor: 4, arch: 90 }, { major: 12, minor: 9, arch: 80 }]
+        cuda: [{ major: 13, minor: 0, arch: 90 }, { major: 12, minor: 4, arch: 80 }]
     env:
       V: ${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
       CUDA: /usr/local/cuda-${{ matrix.cuda.major }}.${{ matrix.cuda.minor }}
@@ -41,7 +41,7 @@ jobs:
           done
           /opt/python/cp312-cp312/bin/python -m venv /base; . /base/bin/activate
           pip -q install numpy nanobind==2.12.0 scikit-build-core setuptools_scm setuptools pybind11 cython h5py "cmake>=3.25" ninja lisaconstants==2.0.2 pyyaml requests uv_build hatchling \
-            scipy jsonschema matplotlib nvidia-ml-py platformdirs pydantic rich tqdm wrapt multispline numba pandas
+            scipy jsonschema matplotlib nvidia-ml-py platformdirs pydantic rich tqdm wrapt multispline numba "pandas<3" corner astropy cudakima chainconsumer pytest
           export SETUPTOOLS_SCM_PRETEND_VERSION=2.0.0.dev0
           pip -q install --no-build-isolation --no-deps /base-src/Eryn
           for x in "GPUBackendTools GBT" "lisa-analysis-tools LISATOOLS" "BBHx BBHX" "GBGPU GBGPU"; do
@@ -62,12 +62,13 @@ jobs:
               x, y = np.load(f"/work/results/{a}.npz"), np.load(f"/work/results/{b}.npz")
               both = [k for k in x.files if k in y.files]
               off = [k for k in both if x[k].tobytes() != y[k].tobytes()]
-              print(f"BITS {a} and {b}: {len(both)} results, {len(both) - len(off)} the same bit for bit", off[:5])
+              print(f"BITS {a} and {b}: {len(both)} results, {len(both) - len(off)} the same bit for bit", [(k, float(np.abs(x[k] - y[k]).max() / np.abs(x[k]).max())) for k in off])
           PY
           /work/env_now/bin/python /bits.py
       - name: What failed
         if: always()
         run: |
+          set +eo pipefail
           grep -lE "Traceback|failed" /work/logs/run_*.log | while read f; do echo "== $f"; grep -E "failed|Error" $f | sort | uniq -c | head; done
           ls /work/logs; for f in /work/logs/failed_*; do n=${f#*failed_}; tail -15 /work/logs/build_*$n.log; done 2> /dev/null; true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
