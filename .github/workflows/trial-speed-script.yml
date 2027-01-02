@@ -1,0 +1,81 @@
+# A trial, not for merging: the whole timing script of the GPU session, built with nvcc for one architecture and run
+# with its small calls on the CPU.
+name: Trial of the timing script
+on:
+  push:
+    branches: [trial-speed-script]
+permissions:
+  contents: read
+concurrency:
+  group: trial-speed-script
+  cancel-in-progress: true
+jobs:
+  script:
+    name: CUDA ${{ matrix.cuda.major }}, architecture ${{ matrix.cuda.arch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    strategy:
+      fail-fast: false
+      matrix:
+        cuda: [{ major: 12, minor: 4, arch: 90 }, { major: 12, minor: 9, arch: 80 }]
+    env:
+      V: ${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
+      CUDA: /usr/local/cuda-${{ matrix.cuda.major }}.${{ matrix.cuda.minor }}
+    defaults: { run: { shell: bash } }
+    steps:
+      - name: Compilers
+        run: |
+          dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
+          dnf config-manager --set-enabled powertools
+          dnf install -y -q gcc-toolset-13-gcc-c++ lapack-devel pkgconf-pkg-config
+          dnf install -y -q cuda-nvcc-$V cuda-cudart-devel-$V libcublas-devel-$V libcusparse-devel-$V libnvjitlink-$V
+          nproc; free -g | head -2; df -h / | tail -1
+      - name: The environment that gpu_check.sh leaves
+        run: |
+          set -euo pipefail
+          export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$PATH CC=gcc CXX=g++
+          git config --global --add safe.directory '*'
+          for r in GPUBackendTools lisa-analysis-tools GBGPU Eryn BBHx; do
+            for i in 1 2 3; do git clone -q --depth 40 -b batch-2 https://github.com/lisa-analysis-tools/$r.git /base-src/$r && break; sleep 20; done
+          done
+          /opt/python/cp312-cp312/bin/python -m venv /base; . /base/bin/activate
+          pip -q install numpy nanobind==2.12.0 scikit-build-core setuptools_scm setuptools pybind11 cython h5py "cmake>=3.25" ninja lisaconstants==2.0.2 pyyaml requests uv_build hatchling \
+            scipy jsonschema matplotlib nvidia-ml-py platformdirs pydantic rich tqdm wrapt multispline numba pandas
+          export SETUPTOOLS_SCM_PRETEND_VERSION=2.0.0.dev0
+          pip -q install --no-build-isolation --no-deps /base-src/Eryn
+          for x in "GPUBackendTools GBT" "lisa-analysis-tools LISATOOLS" "BBHx BBHX" "GBGPU GBGPU"; do
+            set -- $x
+            pip install --no-build-isolation --no-deps /base-src/$1 -C cmake.define.$2_WITH_GPU=OFF -C cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG > /$1.log 2>&1 || { tail -30 /$1.log; exit 1; }
+          done
+          pip -q install "jax[cpu]" && pip -q install git+https://github.com/asantini29/phentax.git || echo "no phentax: the likelihood of the black holes fails"
+      - name: The script
+        run: |
+          export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$CUDA/bin:$PATH CC=gcc CXX=g++ LD_LIBRARY_PATH=$CUDA/lib64
+          . /base/bin/activate
+          git clone -q --depth 1 -b trial-speed-script https://github.com/lisa-analysis-tools/GBGPU.git /script
+          TEST_WITHOUT_GPU=1 ONE_BUILD=1 ARCH=${{ matrix.cuda.arch }} CMAKE_BUILD_PARALLEL_LEVEL=4 bash /script/gpu_speed/gpu_speed.sh /work
+          echo; echo "==== the whole report"; cat /work/speed.txt
+          cat > /bits.py <<'PY'
+          import numpy as np
+          for a, b in (("fewer", "classes"), ("fewer", "fewer-lto"), ("classes", "classes-lto"), ("classes", "blocks")):
+              x, y = np.load(f"/work/results/{a}.npz"), np.load(f"/work/results/{b}.npz")
+              both = [k for k in x.files if k in y.files]
+              off = [k for k in both if x[k].tobytes() != y[k].tobytes()]
+              print(f"BITS {a} and {b}: {len(both)} results, {len(both) - len(off)} the same bit for bit", off[:5])
+          PY
+          /work/env_now/bin/python /bits.py
+      - name: What failed
+        if: always()
+        run: |
+          grep -lE "Traceback|failed" /work/logs/run_*.log | while read f; do echo "== $f"; grep -E "failed|Error" $f | sort | uniq -c | head; done
+          ls /work/logs; for f in /work/logs/failed_*; do n=${f#*failed_}; tail -15 /work/logs/build_*$n.log; done 2> /dev/null; true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: speed-script-${{ matrix.cuda.arch }}
+          path: |
+            /work/speed.txt
+            /work/speed.json
+            /work/logs
+            /work/results/*.npz
