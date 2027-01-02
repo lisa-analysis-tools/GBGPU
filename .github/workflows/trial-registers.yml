@@ -1,5 +1,5 @@
-# A trial, not for merging: registers, stack and instructions of the GPU kernels, for some ways to hand over the
-# objects and to call the amplitude and phase. Compiles only. Nothing is published.
+# A trial, not for merging: registers, stack, spills and instructions of the GPU kernels of three modules, for the
+# branches batch-2 and device-classes. Compiles only. Nothing is published.
 name: Trial, registers of the kernels
 on:
   push:
@@ -19,16 +19,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: now, words: now }
-          - { name: pointers, words: pointers }
-          - { name: constant, words: constant }
-          - { name: direct, words: direct }
-          - { name: both, words: direct constant }
-          - { name: now-3-blocks, words: bounds=3 }
-          - { name: now-4-blocks, words: bounds=4 }
-          - { name: both-3-blocks, words: direct constant bounds=3 }
-          - { name: both-4-blocks, words: direct constant bounds=4 }
-          - { name: raw, words: "" }
+          - { name: gbgpu-before, module: gbgpu, branch: batch-2 }
+          - { name: gbgpu-classes, module: gbgpu, branch: device-classes }
+          - { name: gbgpu-3-blocks, module: gbgpu, branch: device-classes, flags: -DGB_STEP_MIN_BLOCKS=3 }
+          - { name: gbgpu-4-blocks, module: gbgpu, branch: device-classes, flags: -DGB_STEP_MIN_BLOCKS=4 -DGB_LOOKUP_MIN_BLOCKS=4 }
+          - { name: gbgpu-5-blocks, module: gbgpu, branch: device-classes, flags: -DGB_STEP_MIN_BLOCKS=5 -DGB_LOOKUP_MIN_BLOCKS=5 }
+          - { name: lisatools-before, module: lisatools, branch: batch-2 }
+          - { name: lisatools-classes, module: lisatools, branch: device-classes }
+          - { name: bbhx-before, module: bbhx, branch: batch-2 }
     env:
       V: "12-4"
       CUDA: /usr/local/cuda-12.4
@@ -42,16 +40,17 @@ jobs:
       - name: Sources
         run: |
           git config --global --add safe.directory '*'
-          for r in "GPUBackendTools batch-2" "lisa-analysis-tools batch-2" "GBGPU batch-2"; do
+          for r in "GPUBackendTools batch-2" "lisa-analysis-tools ${{ matrix.branch }}" "GBGPU ${{ matrix.branch }}" "BBHx batch-2"; do
             set -- $r
             for i in 1 2 3; do git clone -q --depth 1 -b $2 https://github.com/lisa-analysis-tools/$1.git /src/$1 && break; sleep 20; done
             echo "$1 $(git -C /src/$1 log -1 --format='%h %s')"
           done
           git clone -q --depth 1 -b trial-registers https://github.com/lisa-analysis-tools/GBGPU.git /trial
+          find /usr/local/cuda-12.4 -name cuda_occupancy.h
       - name: Compile
         run: |
           export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$CUDA/bin:$PATH
-          if [ "${{ matrix.name }}" = raw ]; then bash /trial/tools/trial/raw.sh; else bash /trial/tools/trial/compile.sh ${{ matrix.name }} ${{ matrix.words }}; fi
+          bash /trial/tools/trial/module.sh ${{ matrix.name }} ${{ matrix.module }} ${{ matrix.flags }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
