@@ -185,32 +185,7 @@ static inline void gb_sighet_request_shared(KernelT kernel,
 // =============================================================================
 // GBTDIonTheFly --- UCB closed-form physics
 // =============================================================================
-// LDC convention: phase parameter `phi0` enters with a leading minus
-// sign (`-phi0 + 2*pi * cumulative-phase`).
-
-CUDA_DEVICE
-double GBTDIonTheFly::ucb_phase(double t, double *params)
-{
-    double f0    = params[f0_index];
-    double phi0  = params[phi0_index];
-    double fdot  = params[fdot0_index];
-    double fddot = params[fddot0_index];
-
-    double t_diff = t - t_ref;
-    return -phi0 + 2 * M_PI * (f0 * t_diff
-                              + 0.5 * fdot * t_diff * t_diff
-                              + (1.0 / 6.0) * fddot * t_diff * t_diff * t_diff);
-}
-
-CUDA_DEVICE
-double GBTDIonTheFly::ucb_amplitude(double t, double *params)
-{
-    double A0    = params[amplitude_index];
-    double f0    = params[f0_index];
-    double fdot  = params[fdot0_index];
-    double t_diff = t - t_ref;
-    return A0 * (1.0 + (2.0 / 3.0) * fdot / f0 * t_diff);
-}
+// The amplitude and the phase are in the header.
 
 CUDA_DEVICE
 double GBTDIonTheFly::ucb_f(double t, double *params)
@@ -237,19 +212,6 @@ double GBTDIonTheFly::ucb_fdot(double t, double *params)
 // -----------------------------------------------------------------------------
 
 CUDA_DEVICE
-double GBTDIonTheFly::get_phase(double t, double *params, int bin_i)
-{
-    // TD is based on sc1 time.
-    return ucb_phase(t, params);
-}
-
-CUDA_DEVICE
-double GBTDIonTheFly::get_amp(double t, double *params, int bin_i)
-{
-    return ucb_amplitude(t, params);
-}
-
-CUDA_DEVICE
 double GBTDIonTheFly::get_f(double t, double *params, int bin_i)
 {
     return ucb_f(t, params);
@@ -274,30 +236,17 @@ GBTDIonTheFly::~GBTDIonTheFly()
 // =============================================================================
 
 #ifdef __CUDACC__
-// Trivially-copyable POD mirror of TDIConfig so kernels receive orbits and
-// TDI metadata by value in CUDA constant parameter space -- zero per-call
-// cudaMalloc/cudaMemcpy/cudaFree, thread-safe under multi-GPU lanes, and
-// compatible with CUDA Graph capture.
-struct GBTDIConfigPOD {
-    int    *unit_starts;
-    int    *unit_lengths;
-    int    *tdi_base_link;
-    int    *tdi_link_combinations;
-    double *tdi_signs_in;
-    int    *channels;
-    int     num_units;
-    int     num_channels;
-};
+// The step at fixed dimension, the F-statistic and the TDI on the fly use up to 255 registers a thread, with which only
+// 2 blocks of 128 threads fit on a multiprocessor. -DGB_STEP_MIN_BLOCKS=4 makes the compiler stay below 128 registers.
+// It needs link-time optimization, because the functions that are called from another file must stay below as well.
+#ifdef GB_STEP_MIN_BLOCKS
+#define GB_STEP_BOUNDS __launch_bounds__(NUM_THREADS_HERE, GB_STEP_MIN_BLOCKS)
+#else
+#define GB_STEP_BOUNDS
+#endif
 
-static inline GBTDIConfigPOD gb_make_tdi_pod(const TDIConfig *c)
-{
-    return GBTDIConfigPOD{
-        c->unit_starts, c->unit_lengths, c->tdi_base_link,
-        c->tdi_link_combinations, c->tdi_signs_in, c->channels,
-        c->num_units, c->num_channels
-    };
-}
-
+// The kernels take Orbits and TDIConfig by value (KERNEL_OBJECT in Detector.hpp of lisatools): constant memory,
+// nothing to allocate for a call, safe with several GPUs in threads, and possible in a CUDA graph.
 __device__
 static inline double gb_block_sum_128(double val)
 {
@@ -520,8 +469,8 @@ static void gb_fit_uniform_cubic_splines(
 }
 
 #ifdef __CUDACC__
-CUDA_KERNEL
-void gb_run_wave_tdi_kernel(Orbits orbits_val, GBTDIConfigPOD tdi_pod,
+CUDA_KERNEL GB_STEP_BOUNDS
+void gb_run_wave_tdi_kernel(KERNEL_OBJECT Orbits orbits, KERNEL_OBJECT TDIConfig tdi_config,
     double T_val, double t_ref_val,
     int buffer_length, cmplx *tdi_channels_arr,
     double *tdi_amp, double *tdi_phase, double *phi_ref,
@@ -530,12 +479,7 @@ void gb_run_wave_tdi_kernel(Orbits orbits_val, GBTDIConfigPOD tdi_pod,
     extern CUDA_SHARED char shared_mem[];
     void *buffer = (void*) shared_mem;
 
-    Orbits orbits_local = orbits_val;
-    TDIConfig tdi_local(tdi_pod.unit_starts, tdi_pod.unit_lengths,
-                        tdi_pod.tdi_base_link, tdi_pod.tdi_link_combinations,
-                        tdi_pod.tdi_signs_in, tdi_pod.channels,
-                        tdi_pod.num_units, tdi_pod.num_channels);
-    GBTDIonTheFly tdi_on_fly_here(&orbits_local, &tdi_local, T_val, t_ref_val);
+    GBTDIonTheFly tdi_on_fly_here(in_place(orbits), in_place(tdi_config), T_val, t_ref_val);
     tdi_on_fly_here.run_wave_tdi(buffer, buffer_length, tdi_channels_arr,
                                   tdi_amp, tdi_phase, phi_ref,
                                   params, t_arr, N, num_bin, n_params, nchannels);
@@ -553,7 +497,7 @@ void gb_run_wave_tdi_wrap(GBTDIonTheFly *tdi_on_fly, cmplx *tdi_channels_arr,
         "gb_run_wave_tdi",
         "Lower the number of sparse TDI evaluation points N.");
     gb_run_wave_tdi_kernel<<<num_bin, NUM_THREADS_HERE, buffer_length>>>(
-        *tdi_on_fly->orbits, gb_make_tdi_pod(tdi_on_fly->tdi_config),
+        *tdi_on_fly->orbits, *tdi_on_fly->tdi_config,
         tdi_on_fly->T, tdi_on_fly->t_ref,
         buffer_length, tdi_channels_arr, tdi_amp, tdi_phase, phi_ref,
         params, t_arr, N, num_bin, n_params, nchannels);
@@ -1157,15 +1101,15 @@ void gbfd_run_one_source(GBTDIonTheFly *tof, void *shared_mem,
 
 #ifdef __CUDACC__
 CUDA_KERNEL
-void gb_run_fd_wave_tdi_kernel(GBTDIonTheFly *tdi_on_fly,
+void gb_run_fd_wave_tdi_kernel(KERNEL_OBJECT Orbits orbits, KERNEL_OBJECT TDIConfig tdi_config,
+    double T_val, double t_ref_val,
     cmplx *X_het, int *k_f0_out, double *f0_grid_out,
     double *params, double t_start, double Tobs,
     int N, int num_bin, int n_params, int nchannels, int log2N,
     double tukey_alpha, int n_cp_sig)
 {
     extern CUDA_SHARED char shared_mem[];
-    GBTDIonTheFly tof(tdi_on_fly->orbits, tdi_on_fly->tdi_config,
-                      tdi_on_fly->T, tdi_on_fly->t_ref);
+    GBTDIonTheFly tof(in_place(orbits), in_place(tdi_config), T_val, t_ref_val);
     for (int bin_i = BLOCK_START_X; bin_i < num_bin; bin_i += GRID_INCR_X)
     {
         gbfd_run_one_source(&tof, (void*) shared_mem,
@@ -1211,41 +1155,15 @@ void gb_run_fd_wave_tdi_wrap(GBTDIonTheFly *tdi_on_fly,
         "lower n_sparse_fd (SIGHET_N_SPARSE_FD; the Python "
         "_clamp_n_sparse_fd_for_device does this automatically when armed).");
 
-    GBTDIonTheFly *gb_host = new GBTDIonTheFly(
-        tdi_on_fly->orbits, tdi_on_fly->tdi_config,
-        tdi_on_fly->T, tdi_on_fly->t_ref);
-
-    Orbits *d_orbits;
-    cudaMalloc(&d_orbits, sizeof(Orbits));
-    gpuErrchk(cudaMemcpy(d_orbits, tdi_on_fly->orbits, sizeof(Orbits),
-                         cudaMemcpyHostToDevice));
-
-    TDIConfig *d_tdi_config;
-    cudaMalloc(&d_tdi_config, sizeof(TDIConfig));
-    gpuErrchk(cudaMemcpy(d_tdi_config, tdi_on_fly->tdi_config, sizeof(TDIConfig),
-                         cudaMemcpyHostToDevice));
-
-    gb_host->orbits     = d_orbits;
-    gb_host->tdi_config = d_tdi_config;
-
-    GBTDIonTheFly *d_gb;
-    cudaMalloc(&d_gb, sizeof(GBTDIonTheFly));
-    gpuErrchk(cudaMemcpy(d_gb, gb_host, sizeof(GBTDIonTheFly),
-                         cudaMemcpyHostToDevice));
-
     gb_run_fd_wave_tdi_kernel<<<num_bin, NUM_THREADS_HERE, shared_bytes>>>(
-        d_gb, X_het, k_f0_out, f0_grid_out,
+        *tdi_on_fly->orbits, *tdi_on_fly->tdi_config, tdi_on_fly->T, tdi_on_fly->t_ref,
+        X_het, k_f0_out, f0_grid_out,
         params, t_start, Tobs,
         N_sparse, num_bin, n_params, nchannels, log2N, tukey_alpha,
         n_cp_sig);
 
     cudaDeviceSynchronize();
     gpuErrchk(cudaGetLastError());
-
-    gpuErrchk(cudaFree(d_orbits));
-    gpuErrchk(cudaFree(d_tdi_config));
-    gpuErrchk(cudaFree(d_gb));
-    delete gb_host;
 #else
     const int shared_bytes =
         tdi_on_fly->get_gb_fd_buffer_size(N_sparse, nchannels, n_cp_sig);
@@ -6476,9 +6394,9 @@ void gb_signal_het_v5_score_one_source(
 
 
 #ifdef __CUDACC__
-CUDA_KERNEL
+CUDA_KERNEL GB_STEP_BOUNDS
 void gb_signal_het_v5_get_ll_kernel(
-    Orbits orbits_val, GBTDIConfigPOD tdi_pod, double T_val, double t_ref_val,
+    KERNEL_OBJECT Orbits orbits, KERNEL_OBJECT TDIConfig tdi_config, double T_val, double t_ref_val,
     double *d_h_out, double *h_h_out,
     unsigned long long *c0_mask_all,
     cmplx  *A0_all, cmplx *A1_all,
@@ -6497,13 +6415,8 @@ void gb_signal_het_v5_get_ll_kernel(
 {
     extern CUDA_SHARED char shared_mem[];
 
-    Orbits orbits_local = orbits_val;
-    TDIConfig tdi_local(tdi_pod.unit_starts, tdi_pod.unit_lengths,
-                        tdi_pod.tdi_base_link, tdi_pod.tdi_link_combinations,
-                        tdi_pod.tdi_signs_in, tdi_pod.channels,
-                        tdi_pod.num_units, tdi_pod.num_channels);
     // device-local construction so the vtable is a DEVICE vtable
-    GBTDIonTheFly tof(&orbits_local, &tdi_local, T_val, t_ref_val);
+    GBTDIonTheFly tof(in_place(orbits), in_place(tdi_config), T_val, t_ref_val);
 
     for (int bin_i = BLOCK_START_X; bin_i < num_bin; bin_i += GRID_INCR_X)
     {
@@ -6622,7 +6535,7 @@ void GBComputationGroup::gb_signal_het_v5_get_ll_wrap(
 
     gb_signal_het_v5_get_ll_kernel<<<num_bin, NUM_THREADS_HERE,
                                      shared_bytes>>>(
-        *tdi_on_fly->orbits, gb_make_tdi_pod(tdi_on_fly->tdi_config),
+        *tdi_on_fly->orbits, *tdi_on_fly->tdi_config,
         tdi_on_fly->T, tdi_on_fly->t_ref,
         d_h_out, h_h_out,
         c0_mask_all, A0_all, A1_all, B0_all, B1_all,
@@ -7730,9 +7643,9 @@ void gb_signal_het_fstat_score_one_source(
 
 
 #ifdef __CUDACC__
-CUDA_KERNEL
+CUDA_KERNEL GB_STEP_BOUNDS
 void gb_signal_het_fstat_get_ll_kernel(
-    Orbits orbits_val, GBTDIConfigPOD tdi_pod, double T_val, double t_ref_val,
+    KERNEL_OBJECT Orbits orbits, KERNEL_OBJECT TDIConfig tdi_config, double T_val, double t_ref_val,
     double *N_out, double *M_out,
     unsigned long long *c0_mask_all,
     cmplx  *A0_all, cmplx *A1_all,
@@ -7750,13 +7663,8 @@ void gb_signal_het_fstat_get_ll_kernel(
 {
     extern CUDA_SHARED char shared_mem[];
 
-    Orbits orbits_local = orbits_val;
-    TDIConfig tdi_local(tdi_pod.unit_starts, tdi_pod.unit_lengths,
-                        tdi_pod.tdi_base_link, tdi_pod.tdi_link_combinations,
-                        tdi_pod.tdi_signs_in, tdi_pod.channels,
-                        tdi_pod.num_units, tdi_pod.num_channels);
     // device-local construction so the vtable is a DEVICE vtable
-    GBTDIonTheFly tof(&orbits_local, &tdi_local, T_val, t_ref_val);
+    GBTDIonTheFly tof(in_place(orbits), in_place(tdi_config), T_val, t_ref_val);
 
     for (int bin_i = BLOCK_START_X; bin_i < num_bin; bin_i += GRID_INCR_X)
     {
@@ -7873,7 +7781,7 @@ void GBComputationGroup::gb_signal_het_fstat_get_ll_wrap(
     // Opt-in already granted (checked) by gb_sighet_request_shared above.
     gb_signal_het_fstat_get_ll_kernel<<<num_bin, NUM_THREADS_HERE,
                                         shared_bytes>>>(
-        *tdi_on_fly->orbits, gb_make_tdi_pod(tdi_on_fly->tdi_config),
+        *tdi_on_fly->orbits, *tdi_on_fly->tdi_config,
         tdi_on_fly->T, tdi_on_fly->t_ref,
         N_out, M_out,
         c0_mask_all, A0_all, A1_all, B0_all, B1_all,
@@ -8436,23 +8344,20 @@ static void gb_lookup_score_one_source(const GBLookupArgs &a, GBTDIonTheFly *tof
 // Blocks per multiprocessor that the compiler makes room for. With 4 blocks of 128 threads
 // each thread has 128 registers. For the V100, Turing and A100 GPUs the response function
 // that this kernel calls needs up to 138, and the linker refuses; 3 blocks leave 168.
+#ifndef GB_LOOKUP_MIN_BLOCKS
 #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 860)
 #define GB_LOOKUP_MIN_BLOCKS 3
 #else
 #define GB_LOOKUP_MIN_BLOCKS 4
 #endif
+#endif
 template <int Mode>
 __global__ __launch_bounds__(NUM_THREADS_HERE, GB_LOOKUP_MIN_BLOCKS)
-void gb_lookup_get_ll_kernel(Orbits orbits_val, GBTDIConfigPOD tdi_pod,
+void gb_lookup_get_ll_kernel(KERNEL_OBJECT Orbits orbits, KERNEL_OBJECT TDIConfig tdi_config,
                              double T_val, double t_ref_val, GBLookupArgs a)
 {
     extern CUDA_SHARED char shared_mem[];
-    Orbits orbits_local = orbits_val;
-    TDIConfig tdi_local(tdi_pod.unit_starts, tdi_pod.unit_lengths,
-                        tdi_pod.tdi_base_link, tdi_pod.tdi_link_combinations,
-                        tdi_pod.tdi_signs_in, tdi_pod.channels,
-                        tdi_pod.num_units, tdi_pod.num_channels);
-    GBTDIonTheFly tof(&orbits_local, &tdi_local, T_val, t_ref_val);
+    GBTDIonTheFly tof(in_place(orbits), in_place(tdi_config), T_val, t_ref_val);
     for (int bin_i = BLOCK_START_X; bin_i < a.num_bin; bin_i += GRID_INCR_X)
     {
         double dh = 0.0, hh = 0.0, dhim = 0.0;
@@ -8501,7 +8406,7 @@ static void gb_lookup_launch_mode(GBTDIonTheFly *tdi_on_fly, const GBLookupArgs 
     }
     const int grid_x = (a.num_bin < 65535) ? a.num_bin : 65535;
     gb_lookup_get_ll_kernel<Mode><<<grid_x, NUM_THREADS_HERE, shared_bytes>>>(
-        *tdi_on_fly->orbits, gb_make_tdi_pod(tdi_on_fly->tdi_config),
+        *tdi_on_fly->orbits, *tdi_on_fly->tdi_config,
         tdi_on_fly->T, tdi_on_fly->t_ref, a);
     cudaDeviceSynchronize();
     gpuErrchk(cudaGetLastError());

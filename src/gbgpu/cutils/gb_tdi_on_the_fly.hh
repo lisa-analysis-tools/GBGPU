@@ -155,16 +155,36 @@ class GBTDIonTheFly : public LISATDIonTheFly {
     CUDA_CALLABLE_MEMBER
     ~GBTDIonTheFly();
 
-    // UCB closed-form physics (called by the base-class get_tdi pipeline).
-    CUDA_DEVICE double ucb_amplitude(double t, double *params);
-    CUDA_DEVICE double ucb_phase    (double t, double *params);
+    // UCB closed-form physics (called by the base-class get_tdi pipeline). Amplitude and phase are defined here, so
+    // that lat_tdi_on_the_fly.cu can inline them (LISATOOLS_TDI_SOURCE in CMakeLists.txt).
+    // LDC convention: `phi0` enters with a leading minus sign (`-phi0 + 2*pi * cumulative-phase`).
+    CUDA_DEVICE double ucb_amplitude(double t, double *params)
+    {
+        double A0    = params[amplitude_index];
+        double f0    = params[f0_index];
+        double fdot  = params[fdot0_index];
+        double t_diff = t - t_ref;
+        return A0 * (1.0 + (2.0 / 3.0) * fdot / f0 * t_diff);
+    }
+    CUDA_DEVICE double ucb_phase(double t, double *params)
+    {
+        double f0    = params[f0_index];
+        double phi0  = params[phi0_index];
+        double fdot  = params[fdot0_index];
+        double fddot = params[fddot0_index];
+
+        double t_diff = t - t_ref;
+        return -phi0 + 2 * M_PI * (f0 * t_diff
+                                  + 0.5 * fdot * t_diff * t_diff
+                                  + (1.0 / 6.0) * fddot * t_diff * t_diff * t_diff);
+    }
     CUDA_DEVICE double ucb_fdot     (double t, double *params);
     CUDA_DEVICE double ucb_f        (double t, double *params);
 
     // Per-binary virtual overrides used by the chunked-het +
     // signal-het kernels.
-    CUDA_DEVICE double get_amp  (double t, double *params, int bin_i);
-    CUDA_DEVICE double get_phase(double t, double *params, int bin_i);
+    CUDA_DEVICE double get_amp  (double t, double *params, int bin_i) { return ucb_amplitude(t, params); }
+    CUDA_DEVICE double get_phase(double t, double *params, int bin_i) { return ucb_phase(t, params); }
     CUDA_DEVICE double get_f    (double t, double *params, int bin_i);
     CUDA_DEVICE double get_fdot (double t, double *params, int bin_i);
 

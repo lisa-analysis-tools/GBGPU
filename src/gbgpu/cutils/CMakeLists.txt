@@ -256,6 +256,11 @@ endif()
 # GBGPU must NOT register OrbitsWrap, TDIConfigWrap, LISAResponseWrap,
 # WDM*/FD*/Spline* (those are LAT's).
 
+# lat_tdi_on_the_fly.cu of lisatools computes the response of any source. Here the only source is a galactic binary:
+# with its name the amplitude and phase are called directly, not as virtual methods.
+set(GBGPU_TDI_SOURCE LISATOOLS_TDI_SOURCE=GBTDIonTheFly
+                     LISATOOLS_TDI_SOURCE_HEADER="gb_tdi_on_the_fly.hh")
+
 if(GBGPU_WITH_CPU)
   # cgbgpu CPU build: one .so per backend wheel containing the pybind11
   # binding + gbgpu_utils + LAT's Detector +
@@ -273,6 +278,7 @@ if(GBGPU_WITH_CPU)
     "${GBT_CUTILS}"              # gbt_global.h, pybind11_cuda_array_interface.hpp
     "${GBT_LAPACKE_INCLUDE_DIR}" # lapacke.h (for Interpolate.cu's tridiagonal solver)
   )
+  target_compile_definitions(gbgpu_cpu_cgbgpu PRIVATE ${GBGPU_TDI_SOURCE})
   target_link_libraries(gbgpu_cpu_cgbgpu PRIVATE
     ${GBT_LAPACKE_LIBS} ${GBT_LAPACKE_EXTRA_LIBS})
   # NB: cuda_complex.hpp deliberately omitted -- pulled transitively via
@@ -305,6 +311,7 @@ if(GBGPU_WITH_GPU)
     "${GBT_CUTILS}"
     "${GBT_LAPACKE_INCLUDE_DIR}" # lapacke.h (for Interpolate.cu's tridiagonal solver)
   )
+  target_compile_definitions(gbgpu_gpu_cgbgpu PRIVATE ${GBGPU_TDI_SOURCE})
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_ARCHITECTURES ${GBGPU_CUDA_ARCH})
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_SEPARABLE_COMPILATION ON)
   set_property(TARGET gbgpu_gpu_cgbgpu PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
