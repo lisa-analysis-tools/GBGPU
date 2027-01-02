@@ -88,19 +88,17 @@ class GBWDMComputations(WDMComputationsBase):
 
     Routes through the chunked-heterodyne kernel set
     ``gb_wdm_het_{fill_global, get_ll, swap_ll, get_fstat_ll}`` of
-    ``GBComputationGroupWrap`` on a ``gbgpu_<flavor>`` backend (C++ on CPU / CUDA; the
-    base class's JAX branch would need a ``gbgpu_jax`` backend, which GBGPU does not
-    register). This is the GB likelihood object of the 9-month / 12-month global fits
+    ``GBComputationGroupWrap`` on a ``gbgpu_<flavor>`` backend: C++ on CPU / CUDA, or JAX
+    (:mod:`gbgpu.jax`), which has no F-statistic. This is the GB likelihood object of the 9-month / 12-month global fits
     (``gb_info.gb_wdm_comp``), wrapped by
     :meth:`gbgpu.gbsignalhetcomputations.GBSignalHetComputations.for_band_engine`.
 
     See :class:`lisatools.chunked_het.WDMComputationsBase` for the constructor and the
     full method surface (``fill_global_wdm`` / ``get_ll_wdm`` / ``get_swap_ll_wdm`` /
     ``get_fstat_ll_wdm`` / ``information_matrix`` / ``get_ll_grad_wdm`` /
-    ``get_swap_ll_grad_wdm``). This subclass only sets the GB routing constants;
-    everything else is inherited. The gradient kernels are not bound in GBGPU's
-    ``binding_gbgpu.cxx``, so ``get_ll_grad_wdm`` / ``get_swap_ll_grad_wdm`` fail on the
-    C++ backends.
+    ``get_swap_ll_grad_wdm`` / ``hessian_wdm``). This subclass only sets the GB routing
+    constants; everything else is inherited. The last three are derivatives and need
+    ``force_backend="jax"``; on the C++ backends they raise ``NotImplementedError``.
 
     Param order (matches ``GBTDIonTheFly``):
         ``(amp, f0, fdot, fddot, phi0, inc, psi, lam, beta)``: ``f0`` [Hz], ``fdot``

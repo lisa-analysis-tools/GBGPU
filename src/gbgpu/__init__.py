@@ -14,7 +14,8 @@ the chunked-heterodyne base) and ``gpubackendtools`` (backend machinery). Main e
   (reference, anchor and information matrix of the sig-het engine).
 
 Importing the package registers the backends ``gbgpu_cpu``, ``gbgpu_cuda11x``,
-``gbgpu_cuda12x`` and ``gbgpu_cuda13x`` (:mod:`gbgpu.cutils`) with the gpubackendtools
+``gbgpu_cuda12x`` and ``gbgpu_cuda13x`` (:mod:`gbgpu.cutils`) and ``gbgpu_jax``
+(:mod:`gbgpu.jax.backend`; JAX is imported when it is first asked for) with the gpubackendtools
 registry. :func:`get_backend`, :func:`has_backend` and :func:`get_first_backend` are
 ``gbgpu_``-prefixing facades over the gpubackendtools functions; :func:`get_include` and
 :func:`get_cmake_module_path` locate the C++/CUDA headers for downstream builds.
@@ -126,6 +127,16 @@ add_backends = {
     "gbgpu_cuda13x": GBGPUCuda13xBackend,
 }
 
+
+def _jax_backend() -> "Backend":
+    """Make the JAX backend; JAX is imported here and not with the package."""
+    from .jax.backend import GBGPUJaxBackend
+
+    return GBGPUJaxBackend()
+
+
+add_backends["gbgpu_jax"] = _jax_backend
+
 Globals().backends_manager.add_backends(add_backends)
 
 
@@ -146,7 +157,10 @@ def get_backend(backend: str) -> Backend:
 
     Args:
         backend: ``"cpu"``, ``"cuda11x"``, ``"cuda12x"``, ``"cuda13x"``, ``"cuda"``,
-            ``"gpu"``, or a full ``"gbgpu_*"`` name.
+            ``"gpu"``, ``"jax"``, or a full ``"gbgpu_*"`` name. ``"jax"`` has the likelihood of
+            galactic binaries in the wavelet domain and its derivatives
+            (:class:`gbgpu.gbcomps.GBWDMComputations`), and the signal on the fly; anything
+            else raises ``NotImplementedError`` when it is used.
 
     Returns:
         Backend: The loaded backend singleton (``xp``, the LAT and GB native wraps).

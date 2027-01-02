@@ -1,52 +1,29 @@
-"""``GBComputationGroupWrapJAX`` -- JAX-side mirror of the C++
-``GBComputationGroupWrap`` class.
+"""``GBComputationGroupWrap`` of the backend ``gbgpu_jax``: the C++ class of this name, in JAX.
 
-Exposes C++-style method names with signatures matching the C++ side: the retired
-direct-WDM ``gb_wdm_get_ll`` / ``gb_wdm_fill_global`` / ``gb_wdm_swap_ll`` and the
-chunked-heterodyne ``gb_wdm_het_*`` methods that
-:class:`gbgpu.gbcomps.GBWDMComputations` (through
-:class:`lisatools.chunked_het.WDMComputationsBase`) calls on its backend. Not wired:
-GBGPU registers no ``gbgpu_jax`` backend that would hand this class out, so the only
-user is the LAT dev script ``scripts/gb_chunked_het/gb_wdm_het.py``, which builds it
-directly. Because JAX arrays are immutable,
-the in-place buffer mutation contract of the C++ kernels is
-replaced by a hybrid:
+:class:`GBComputationGroupWrapJAX` has the methods of the C++ class. Those for the chunked heterodyne
+in the wavelet domain work, and there are two more, for the first and second derivatives. They come
+from :class:`lisatools.jax.wdm.computation_group.WDMHetComputationGroupJAX`, which is the same for
+every source; here they only get the source, and their names. Every other method raises
+``NotImplementedError`` when it is called.
 
-* ``gb_wdm_get_ll`` / ``gb_wdm_swap_ll`` write into the pre-allocated
-  ``d_h_out`` / ``h_h_out`` arrays *if those are numpy arrays* (cheap
-  host-side copy from JAX), so existing call sites keep working
-  unmodified.
-* ``gb_wdm_fill_global`` does the same with the ``templates`` buffer.
+Use it through :class:`gbgpu.gbcomps.GBWDMComputations` with ``force_backend="jax"``.
 
-This compromise keeps the orchestration code (:mod:`gbgpu.gbcomps`,
-:mod:`lisatools.chunked_het`) backend-agnostic; the JAX path
-internally runs the pure-functional kernels and copies results back.
-For autograd users who want to differentiate through, the underlying
-:mod:`gbgpu.jax.wdm.kernels` / :mod:`gbgpu.jax.wdm.heterodyne_kernels` functions are the
-proper entry point.
+The methods ``gb_wdm_get_ll``, ``gb_wdm_fill_global`` and ``gb_wdm_swap_ll`` are of the direct
+wavelet-domain path, which the C++ class has no more. They call the functions of
+:mod:`gbgpu.jax.wdm.kernels`.
 
-The source plug-in defaults to :class:`JaxUCBSource`; callers can
-override via the constructor (the C++ side hard-codes the source
-class per ``GB*TDIonTheFly``, so this matches).
+JAX arrays cannot be written to. The methods write their results into the numpy arrays that they are
+given.
 """
 from __future__ import annotations
 
-from typing import Optional
-
 import numpy as np
 
-# Phase 3L.7j (2026-06-04): JAX GB/SOBBH chunked-het computation group
-# carved out of lisa-on-gpu's fastlisaresponse.jax.wdm.computation_group.
-# Generic-LISA-response helpers (base, orbits, tdi_config) + wavelet_lookup
-# + wdm_domain live in LAT post-Phase-3D; the gb_wdm_{fill_global,get_ll,
-# swap_ll}_jax kernels live in this package (gbgpu.jax.wdm.kernels)
-# post-Phase-3F.
-from lisatools.jax.orbits import OrbitsWrapJAX
 from lisatools.jax.response.base import JaxAmpPhaseSource
-from lisatools.jax.response.tdi_config import TDIConfigWrapJAX
-from lisatools.jax.wdm.wavelet_lookup import WaveletLookupTableWrapJAX
-from lisatools.jax.wdm.wdm_domain import WDMDomainWrapJAX
+from lisatools.jax.response.tdi_on_the_fly import copy_into as _copy_into
+from lisatools.jax.wdm.computation_group import WDMHetComputationGroupJAX
 
+from ..sources.ucb import JaxUCBSource
 from .kernels import (
     DEFAULT_NUM_DIFF,
     gb_wdm_fill_global_jax,
@@ -55,44 +32,67 @@ from .kernels import (
 )
 
 
-def _copy_into(buf, value):
-    """Copy a JAX result into a numpy-like buffer (preserves dtype)."""
-    arr = np.asarray(value).astype(buf.dtype, copy=False).reshape(buf.shape)
-    buf[...] = arr
+def _not_in_jax(name):
+    """A method that says that JAX does not have it, when it is called."""
+    def method(self, *args, **kwargs):
+        raise NotImplementedError(
+            f"{name} is not available in the JAX backend of GBGPU. "
+            "Use force_backend='cpu' or one of the CUDA backends here.")
+    method.__name__ = name
+    method.__doc__ = "Not written in JAX: raises ``NotImplementedError``."
+    return method
 
 
-# For the JAX backend, which is not registered yet: see docs/source/general/todos.rst
-class GBComputationGroupWrapJAX:
-    """Pure-Python analog of the C++ ``GBComputationGroupWrap``.
+#: The methods of the C++ class that have no JAX version.
+NOT_IN_JAX = (
+    "gb_wdm_het_get_fstat_ll",
+    "gb_fd_fill_global",
+    "gb_fd_get_ll",
+    "gb_fd_get_ll_grad",
+    "gb_fd_swap_ll",
+    "gb_lookup_carrier_ref",
+    "gb_lookup_fill",
+    "gb_lookup_get_ll",
+    "gb_signal_het_fill_global_in_kernel",
+    "gb_signal_het_fstat_get_ll",
+    "gb_signal_het_get_ll",
+    "gb_signal_het_get_ll_grad_in_kernel",
+    "gb_signal_het_get_ll_in_kernel",
+    "gb_signal_het_get_ll_sparse",
+    "gb_signal_het_make_reference",
+    "gb_signal_het_make_reference_carrier",
+    "gb_signal_het_v3_get_ll",
+    "gb_signal_het_v4_get_ll",
+    "gb_signal_het_v5_get_ll",
+)
 
-    The C++ side instantiates this with no arguments and then calls
-    methods on it. We mirror that. The JAX-specific source plugin
-    (default :class:`gbgpu.jax.sources.ucb.JaxUCBSource`) is
-    held on the instance and built lazily on first use because it
-    needs ``t_ref`` -- which comes in via the method signatures.
+
+class GBComputationGroupWrapJAX(WDMHetComputationGroupJAX):
+    """JAX analog of the C++ ``GBComputationGroupWrap``.
+
+    Args:
+        source_cls (type, optional): Subclass of
+            :class:`~lisatools.jax.response.base.JaxAmpPhaseSource` to use in place of
+            :class:`~gbgpu.jax.sources.ucb.JaxUCBSource`.
+        num_diff (int, optional): Only for the direct path: layers on each side of the anchor
+            ``int(f / layer_df)`` into which a pixel goes. Default 2, as in C++.
     """
 
-    def __init__(self, source_cls: Optional[type] = None,
-                 num_diff: int = DEFAULT_NUM_DIFF):
-        """Args:
-            source_cls: Subclass of :class:`JaxAmpPhaseSource` used to
-                evaluate the per-time amplitude/phase. Default
-                :class:`JaxUCBSource`.
-            num_diff: Width of the per-(n, c) m-window. Each pixel
-                scatters into ``2*num_diff + 1`` neighbouring layers
-                around the anchor ``int(f / layer_df)``. Default
-                matches the C++ instantiation ``<2, 5>`` -- i.e.
-                ``num_diff = 2``, five layers per pixel.
-        """
-        self._source_cls = source_cls   # default UCB; lazily resolved
+    _source_cls = JaxUCBSource
+
+    gb_wdm_het_get_ll = WDMHetComputationGroupJAX.wdm_het_get_ll
+    gb_wdm_het_swap_ll = WDMHetComputationGroupJAX.wdm_het_swap_ll
+    gb_wdm_het_fill_global = WDMHetComputationGroupJAX.wdm_het_fill_global
+    gb_wdm_het_get_ll_grad = WDMHetComputationGroupJAX.wdm_het_get_ll_grad
+    gb_wdm_het_swap_ll_grad = WDMHetComputationGroupJAX.wdm_het_swap_ll_grad
+    gb_wdm_het_hessian = WDMHetComputationGroupJAX.wdm_het_hessian
+
+    def __init__(self, source_cls=None, num_diff: int = DEFAULT_NUM_DIFF):
+        super().__init__(source_cls)
         self.num_diff = int(num_diff)
 
     def _resolve_source(self, t_ref: float) -> JaxAmpPhaseSource:
-        cls = self._source_cls
-        if cls is None:
-            from ..sources.ucb import JaxUCBSource
-            cls = JaxUCBSource
-        return cls(t_ref=float(t_ref))
+        return self._source_cls(t_ref=float(t_ref))
 
     # ----------------------------------------------------------------
     # gb_wdm_get_ll
@@ -167,460 +167,6 @@ class GBComputationGroupWrapJAX:
         _copy_into(remove_remove_out, rr)
         _copy_into(add_remove_out, ar)
 
-    # ----------------------------------------------------------------
-    # Spline / gradient variants -- not yet implemented in JAX.
-    # ----------------------------------------------------------------
-    def _unimplemented(self, name):
-        raise NotImplementedError(
-            f"{name} is not implemented in the JAX backend yet. "
-            "Use force_backend='cpu' (or one of the CUDA backends) for "
-            "this path. The JAX path covers the direct gb_wdm_get_ll / "
-            "gb_wdm_fill_global / gb_wdm_swap_ll kernels only at this "
-            "point."
-        )
 
-    def gb_wdm_spline_get_ll(self, *a, **k):
-        self._unimplemented("gb_wdm_spline_get_ll")
-    def gb_wdm_spline_fill_global(self, *a, **k):
-        self._unimplemented("gb_wdm_spline_fill_global")
-    def gb_wdm_spline_swap_ll(self, *a, **k):
-        self._unimplemented("gb_wdm_spline_swap_ll")
-    def gb_wdm_get_ll_grad(self, *a, **k):
-        self._unimplemented(
-            "gb_wdm_get_ll_grad (use jax.grad on gb_wdm_get_ll_jax instead)"
-        )
-    def gb_wdm_swap_ll_grad(self, *a, **k):
-        self._unimplemented(
-            "gb_wdm_swap_ll_grad (use jax.grad on gb_wdm_swap_ll_jax instead)"
-        )
-    def gb_wdm_spline_get_ll_grad(self, *a, **k):
-        self._unimplemented("gb_wdm_spline_get_ll_grad")
-
-    # FD-domain methods (gb_fd_*) similarly punt until the FD JAX
-    # kernel lands.
-    def gb_fd_get_ll(self, *a, **k):
-        self._unimplemented("gb_fd_get_ll")
-    def gb_fd_fill_global(self, *a, **k):
-        self._unimplemented("gb_fd_fill_global")
-    def gb_fd_swap_ll(self, *a, **k):
-        self._unimplemented("gb_fd_swap_ll")
-    def gb_fd_get_ll_grad(self, *a, **k):
-        self._unimplemented("gb_fd_get_ll_grad")
-    def gb_fd_swap_ll_grad(self, *a, **k):
-        self._unimplemented("gb_fd_swap_ll_grad")
-
-    # F-stat (chunked-heterodyne) -- not yet implemented in JAX. The C++
-    # backend exposes ``gb_wdm_het_get_fstat_ll`` / SOBBH equivalent;
-    # users requesting fstat with ``force_backend="jax"`` get a clear
-    # error until the JAX standalone kernel lands.
-    def gb_wdm_het_get_fstat_ll(self, *a, **k):
-        self._unimplemented("gb_wdm_het_get_fstat_ll")
-
-    # ----------------------------------------------------------------
-    # Chunked-heterodyne JAX kernels (gb_wdm_het_*)
-    #
-    # Each method below accepts the C++-style argument list packed by
-    # lisatools.chunked_het.WDMComputationsBase (GBWDMComputations), then adapts
-    # internally to the pure-functional standalone JAX kernel:
-    #
-    # * flat ``params`` -> ``(num_bin, nparams)``.
-    # * ``data`` / ``invC`` follow the **active-band** layout the C++
-    #   chunked-het kernels now consume (matches the natural
-    #   ``AnalysisContainerArray`` output sliced to
-    #   ``[ind_min_t, ind_max_t] x [ind_min_f, ind_max_f]``):
-    #     - ``data_d`` : ``(nchannels, Nf_active, Nt_active)``
-    #     - ``invC``   : ``(nchannels, nchannels, Nf_active, Nt_active)``
-    #       for ``tdi_type == TDI_XYZ`` (full Hermitian Sigma^-1);
-    #       ``(nchannels, Nf_active, Nt_active)`` diagonal for
-    #       ``TDI_AET`` / ``TDI_AE``.
-    # * ``cpp_orbits`` / ``cpp_tdi_config`` / ``cpp_wdm_settings`` are
-    #   already the corresponding JAX wrap classes
-    #   (:class:`OrbitsWrapJAX`, :class:`TDIConfigWrapJAX`,
-    #   :class:`WDMSettingsWrapJAX`) -- built by a JAX backend (the former
-    #   FastLISAResponseJaxBackend; none is registered for GBGPU today).
-    # * the per-binary :class:`JaxAmpPhaseSource` is resolved lazily
-    #   from ``t_ref``.
-    # * scratch integers the JAX path doesn't need (``log2_Nt_sub``,
-    #   ``log2_N_sparse``, ``n_rfft_chunk``, ``grid_dim``, ``n_chunks``,
-    #   ``N_cp_sig``, ``N_cp_orbit``, layer-group arrays) are accepted
-    #   for ABI parity and ignored.
-    # * ``tdi_type`` is passed as the int enum from
-    #   ``TDITypeDict`` (``TDI_XYZ=1`` / ``TDI_AET=2`` / ``TDI_AE=3``);
-    #   the inner-product dispatch happens at trace time so a JIT'd
-    #   function specialises to one branch per backend choice.
-    # ----------------------------------------------------------------
-
-    @staticmethod
-    def _reshape_params(params_in, num_bin, nparams):
-        return np.asarray(params_in).reshape(int(num_bin), int(nparams))
-
-    @staticmethod
-    def _reshape_grid(arr, nchannels, Nf, Nt):
-        """Reshape a (flat or already-shaped) FULL-grid array to
-        ``(nchannels, Nf, Nt)``. Used only by ``fill_global``."""
-        a = np.asarray(arr)
-        if a.ndim == 1:
-            a = a.reshape(int(nchannels), int(Nf), int(Nt))
-        else:
-            assert a.shape == (int(nchannels), int(Nf), int(Nt)), (
-                f"expected ({nchannels}, {Nf}, {Nt}), got {a.shape}")
-        return a
-
-    @staticmethod
-    def _reshape_active_band(arr, expected_shape):
-        """Reshape a (flat or shaped) active-band array to
-        ``expected_shape``. Used for ``data_d`` / ``invC`` on the
-        inner-product paths after the C++ active-band layout switch.
-        """
-        a = np.asarray(arr)
-        target = tuple(int(s) for s in expected_shape)
-        if a.ndim == 1:
-            n_expected = 1
-            for s in target:
-                n_expected *= s
-            assert a.size == n_expected, (
-                f"flat array of size {a.size} cannot reshape to {target}")
-            a = a.reshape(target)
-        else:
-            assert a.shape == target, (
-                f"expected {target}, got {a.shape}")
-        return a
-
-    def gb_wdm_het_fill_global(
-        self,
-        templates,
-        cpp_orbits, cpp_tdi_config,
-        cpp_wdm_settings,
-        params_in, factors,
-        data_index,
-        chunk_t_starts, chunk_keep_lo, chunk_keep_hi, chunk_n_global_lo,
-        wdm_window,
-        n_chunks, num_bin, nparams,
-        Nt_sub, log2_Nt_sub,
-        N_sparse, log2_N_sparse,
-        nchannels, n_rfft_chunk,
-        T_chunk, dt, T, t_ref,
-        tukey_alpha, grid_dim,
-        N_cp_sig, N_cp_orbit,
-    ):
-        """C++-style chunked-het fill_global -> JAX standalone kernel.
-
-        Mutates ``templates`` in place (must be numpy). ``fill_global``
-        writes into the FULL ``(nchannels, Nf, Nt)`` template -- the
-        active-band layout only applies on the inner-product paths.
-
-        ``data_index`` is the per-binary slab index into a multi-template
-        buffer (single-template callers pass all-zeros -> slab 0, matching
-        the historical behaviour). NOTE: the JAX kernel itself is not yet
-        slab-aware; only the single-slab (all-zeros) case is supported here
-        and asserted. Full multi-slab JAX routing is a separate follow-up
-        tracked with the JAX chunked-het parity item.
-        """
-        from .heterodyne_kernels import gb_wdm_het_fill_global_jax
-        source = self._resolve_source(t_ref)
-        p2d = self._reshape_params(params_in, num_bin, nparams)
-        Nf = int(cpp_wdm_settings.Nf)
-        Nt = int(cpp_wdm_settings.Nt)
-        if data_index is not None:
-            di = np.asarray(data_index)
-            assert di.size == 0 or int(di.max()) == 0, (
-                "JAX chunked-het fill_global does not yet support multi-slab "
-                "data_index routing; all indices must be 0.")
-        import jax.numpy as jnp
-        out = gb_wdm_het_fill_global_jax(
-            params_batch=jnp.asarray(p2d),
-            factors=jnp.asarray(np.asarray(factors)),
-            chunk_t_starts=jnp.asarray(np.asarray(chunk_t_starts)),
-            chunk_keep_lo=jnp.asarray(np.asarray(chunk_keep_lo)),
-            chunk_keep_hi=jnp.asarray(np.asarray(chunk_keep_hi)),
-            chunk_n_global_lo=jnp.asarray(np.asarray(chunk_n_global_lo)),
-            source=source, orbits=cpp_orbits, tdi_config=cpp_tdi_config,
-            wdm_window=jnp.asarray(np.asarray(wdm_window)),
-            Nf=Nf, Nt=Nt, Nt_sub=int(Nt_sub),
-            N_sparse=int(N_sparse),
-            dt=float(dt), T_chunk=float(T_chunk),
-            tukey_alpha=float(tukey_alpha),
-        )
-        # Accumulate into the caller's buffer (matches C++ contract). Single
-        # slab only (see the data_index assert above): the flat/dense buffer
-        # is written at slab-0 offset, so this reshape+add is unchanged from
-        # the historical single-template path.
-        tmpl_np = np.asarray(templates)
-        out_np  = np.asarray(out).reshape(tmpl_np.shape)
-        tmpl_np += out_np
-
-    def gb_wdm_het_get_ll(
-        self,
-        d_h_out, h_h_out,
-        cpp_orbits, cpp_tdi_config,
-        cpp_wdm_settings,
-        params_in, data_index, noise_index,
-        chunk_t_starts, chunk_keep_lo, chunk_keep_hi, chunk_n_global_lo,
-        wdm_window,
-        data_d, invC,
-        n_chunks, num_bin, nparams,
-        Nt_sub, log2_Nt_sub,
-        N_sparse, log2_N_sparse,
-        nchannels, n_rfft_chunk,
-        T_chunk, dt, T, t_ref,
-        tdi_type,
-        tukey_alpha, grid_dim,
-        N_cp_sig, N_cp_orbit,
-        binary_perm, group_starts, group_ends,
-        group_m_lo, group_m_hi, n_groups,
-    ):
-        """C++-style chunked-het get_ll -> JAX standalone kernel.
-
-        ``data_d`` is taken at active-band shape
-        ``(nchannels, Nf_active, Nt_active)``; ``invC`` is
-        ``(nchannels, nchannels, Nf_active, Nt_active)`` for
-        ``tdi_type == TDI_XYZ`` and ``(nchannels, Nf_active, Nt_active)``
-        for ``TDI_AET`` / ``TDI_AE``. Matches the C++ contract.
-        """
-        from .heterodyne_kernels import gb_wdm_het_get_ll_jax
-        source = self._resolve_source(t_ref)
-        p2d = self._reshape_params(params_in, num_bin, nparams)
-        Nf        = int(cpp_wdm_settings.Nf)
-        Nt        = int(cpp_wdm_settings.Nt)
-        ind_min_f = int(cpp_wdm_settings.ind_min_f)
-        ind_min_t = int(cpp_wdm_settings.ind_min_t)
-        Nf_active = int(cpp_wdm_settings.Nf_active)
-        Nt_active = int(cpp_wdm_settings.Nt_active)
-        tdi_type_int = int(tdi_type)
-        # invC shape depends on tdi_type (XYZ has extra nchannels axis).
-        if tdi_type_int == 1:                                 # TDI_XYZ
-            invC_shape = (int(nchannels), int(nchannels), Nf_active, Nt_active)
-        else:                                                  # TDI_AET / TDI_AE
-            invC_shape = (int(nchannels), Nf_active, Nt_active)
-        data_shape = (int(nchannels), Nf_active, Nt_active)
-        d_grid = self._reshape_active_band(data_d, data_shape)
-        c_grid = self._reshape_active_band(invC,   invC_shape)
-        import jax.numpy as jnp
-        d_h, h_h = gb_wdm_het_get_ll_jax(
-            params_batch=jnp.asarray(p2d),
-            data_d=jnp.asarray(d_grid), invC=jnp.asarray(c_grid),
-            chunk_t_starts=jnp.asarray(np.asarray(chunk_t_starts)),
-            chunk_keep_lo=jnp.asarray(np.asarray(chunk_keep_lo)),
-            chunk_keep_hi=jnp.asarray(np.asarray(chunk_keep_hi)),
-            chunk_n_global_lo=jnp.asarray(np.asarray(chunk_n_global_lo)),
-            source=source, orbits=cpp_orbits, tdi_config=cpp_tdi_config,
-            wdm_window=jnp.asarray(np.asarray(wdm_window)),
-            Nf=Nf, Nt=Nt, Nt_sub=int(Nt_sub),
-            N_sparse=int(N_sparse),
-            dt=float(dt), T_chunk=float(T_chunk),
-            ind_min_f=ind_min_f, ind_min_t=ind_min_t,
-            Nf_active=Nf_active, Nt_active=Nt_active,
-            tdi_type=tdi_type_int,
-            tukey_alpha=float(tukey_alpha),
-        )
-        _copy_into(d_h_out, d_h)
-        _copy_into(h_h_out, h_h)
-
-    def gb_wdm_het_swap_ll(
-        self,
-        d_h_add_out, d_h_remove_out, add_add_out, remove_remove_out, add_remove_out,
-        cpp_orbits, cpp_tdi_config,
-        cpp_wdm_settings,
-        params_add_in, params_remove_in, data_index, noise_index,
-        chunk_t_starts, chunk_keep_lo, chunk_keep_hi, chunk_n_global_lo,
-        wdm_window,
-        data_d, invC,
-        n_chunks, num_bin, nparams,
-        Nt_sub, log2_Nt_sub,
-        N_sparse, log2_N_sparse,
-        nchannels, n_rfft_chunk,
-        T_chunk, dt, T, t_ref,
-        tdi_type,
-        tukey_alpha, grid_dim,
-        N_cp_sig, N_cp_orbit,
-        binary_perm, group_starts, group_ends,
-        group_m_lo, group_m_hi, n_groups,
-        pair_m_lo_b, pair_m_hi_b,
-    ):
-        """C++-style chunked-het swap_ll -> JAX standalone kernel.
-
-        Same data / invC layout and ``tdi_type`` dispatch as
-        :meth:`gb_wdm_het_get_ll`.
-        """
-        from .heterodyne_kernels import gb_wdm_het_swap_ll_jax
-        source = self._resolve_source(t_ref)
-        pa = self._reshape_params(params_add_in,    num_bin, nparams)
-        pr = self._reshape_params(params_remove_in, num_bin, nparams)
-        Nf        = int(cpp_wdm_settings.Nf)
-        Nt        = int(cpp_wdm_settings.Nt)
-        ind_min_f = int(cpp_wdm_settings.ind_min_f)
-        ind_min_t = int(cpp_wdm_settings.ind_min_t)
-        Nf_active = int(cpp_wdm_settings.Nf_active)
-        Nt_active = int(cpp_wdm_settings.Nt_active)
-        tdi_type_int = int(tdi_type)
-        if tdi_type_int == 1:                                 # TDI_XYZ
-            invC_shape = (int(nchannels), int(nchannels), Nf_active, Nt_active)
-        else:
-            invC_shape = (int(nchannels), Nf_active, Nt_active)
-        data_shape = (int(nchannels), Nf_active, Nt_active)
-        d_grid = self._reshape_active_band(data_d, data_shape)
-        c_grid = self._reshape_active_band(invC,   invC_shape)
-        import jax.numpy as jnp
-        d_h_a, d_h_r, aa, rr, ar = gb_wdm_het_swap_ll_jax(
-            params_add=jnp.asarray(pa), params_rem=jnp.asarray(pr),
-            data_d=jnp.asarray(d_grid), invC=jnp.asarray(c_grid),
-            chunk_t_starts=jnp.asarray(np.asarray(chunk_t_starts)),
-            chunk_keep_lo=jnp.asarray(np.asarray(chunk_keep_lo)),
-            chunk_keep_hi=jnp.asarray(np.asarray(chunk_keep_hi)),
-            chunk_n_global_lo=jnp.asarray(np.asarray(chunk_n_global_lo)),
-            source=source, orbits=cpp_orbits, tdi_config=cpp_tdi_config,
-            wdm_window=jnp.asarray(np.asarray(wdm_window)),
-            Nf=Nf, Nt=Nt, Nt_sub=int(Nt_sub),
-            N_sparse=int(N_sparse),
-            dt=float(dt), T_chunk=float(T_chunk),
-            ind_min_f=ind_min_f, ind_min_t=ind_min_t,
-            Nf_active=Nf_active, Nt_active=Nt_active,
-            tdi_type=tdi_type_int,
-            tukey_alpha=float(tukey_alpha),
-        )
-        _copy_into(d_h_add_out,       d_h_a)
-        _copy_into(d_h_remove_out,    d_h_r)
-        _copy_into(add_add_out,       aa)
-        _copy_into(remove_remove_out, rr)
-        _copy_into(add_remove_out,    ar)
-
-    def gb_wdm_het_get_ll_grad(
-        self,
-        grad_out,
-        cpp_orbits, cpp_tdi_config,
-        cpp_wdm_settings,
-        params_in, data_index, noise_index,
-        chunk_t_starts, chunk_keep_lo, chunk_keep_hi, chunk_n_global_lo,
-        wdm_window,
-        data_d, invC,
-        n_chunks, num_bin, nparams,
-        Nt_sub, log2_Nt_sub,
-        N_sparse, log2_N_sparse,
-        nchannels, n_rfft_chunk,
-        T_chunk, dt, T, t_ref,
-        tdi_type,
-        tukey_alpha, grid_dim,
-        N_cp_sig, N_cp_orbit,
-        binary_perm, group_starts, group_ends,
-        group_m_lo, group_m_hi, n_groups,
-    ):
-        """C++-style gradient of L = sum_i (<d|h_i> - 0.5 <h_i|h_i>)."""
-        from .heterodyne_kernels import gb_wdm_het_get_ll_grad_jax
-        source = self._resolve_source(t_ref)
-        p2d = self._reshape_params(params_in, num_bin, nparams)
-        Nf        = int(cpp_wdm_settings.Nf)
-        Nt        = int(cpp_wdm_settings.Nt)
-        ind_min_f = int(cpp_wdm_settings.ind_min_f)
-        ind_min_t = int(cpp_wdm_settings.ind_min_t)
-        Nf_active = int(cpp_wdm_settings.Nf_active)
-        Nt_active = int(cpp_wdm_settings.Nt_active)
-        tdi_type_int = int(tdi_type)
-        if tdi_type_int == 1:
-            invC_shape = (int(nchannels), int(nchannels), Nf_active, Nt_active)
-        else:
-            invC_shape = (int(nchannels), Nf_active, Nt_active)
-        data_shape = (int(nchannels), Nf_active, Nt_active)
-        d_grid = self._reshape_active_band(data_d, data_shape)
-        c_grid = self._reshape_active_band(invC,   invC_shape)
-        import jax.numpy as jnp
-        grad = gb_wdm_het_get_ll_grad_jax(
-            params_batch=jnp.asarray(p2d),
-            data_d=jnp.asarray(d_grid), invC=jnp.asarray(c_grid),
-            chunk_t_starts=jnp.asarray(np.asarray(chunk_t_starts)),
-            chunk_keep_lo=jnp.asarray(np.asarray(chunk_keep_lo)),
-            chunk_keep_hi=jnp.asarray(np.asarray(chunk_keep_hi)),
-            chunk_n_global_lo=jnp.asarray(np.asarray(chunk_n_global_lo)),
-            source=source, orbits=cpp_orbits, tdi_config=cpp_tdi_config,
-            wdm_window=jnp.asarray(np.asarray(wdm_window)),
-            Nf=Nf, Nt=Nt, Nt_sub=int(Nt_sub),
-            N_sparse=int(N_sparse),
-            dt=float(dt), T_chunk=float(T_chunk),
-            ind_min_f=ind_min_f, ind_min_t=ind_min_t,
-            Nf_active=Nf_active, Nt_active=Nt_active,
-            tdi_type=tdi_type_int,
-            tukey_alpha=float(tukey_alpha),
-        )
-        _copy_into(grad_out, grad)
-
-    def gb_wdm_het_swap_ll_grad(
-        self,
-        grad_add_out, grad_remove_out,
-        cpp_orbits, cpp_tdi_config,
-        cpp_wdm_settings,
-        params_add_in, params_remove_in, data_index, noise_index,
-        chunk_t_starts, chunk_keep_lo, chunk_keep_hi, chunk_n_global_lo,
-        wdm_window,
-        data_d, invC,
-        n_chunks, num_bin, nparams,
-        Nt_sub, log2_Nt_sub,
-        N_sparse, log2_N_sparse,
-        nchannels, n_rfft_chunk,
-        T_chunk, dt, T, t_ref,
-        tdi_type,
-        tukey_alpha, grid_dim,
-        N_cp_sig, N_cp_orbit,
-        binary_perm, group_starts, group_ends,
-        group_m_lo, group_m_hi, n_groups,
-        pair_m_lo_b, pair_m_hi_b,
-    ):
-        """C++-style swap_ll gradient -> JAX autograd kernel.
-
-        The standalone JAX swap_ll_grad returns a dict with gradients
-        of each of the five terms w.r.t. ``params_add``. We forward
-        ``grad_L_add = dh_add - ar - 0.5 * aa`` into ``grad_add_out``,
-        and re-evaluate with add/remove swapped to fill
-        ``grad_remove_out`` symmetrically.
-        """
-        from .heterodyne_kernels import gb_wdm_het_swap_ll_grad_jax
-        source = self._resolve_source(t_ref)
-        pa = self._reshape_params(params_add_in,    num_bin, nparams)
-        pr = self._reshape_params(params_remove_in, num_bin, nparams)
-        Nf        = int(cpp_wdm_settings.Nf)
-        Nt        = int(cpp_wdm_settings.Nt)
-        ind_min_f = int(cpp_wdm_settings.ind_min_f)
-        ind_min_t = int(cpp_wdm_settings.ind_min_t)
-        Nf_active = int(cpp_wdm_settings.Nf_active)
-        Nt_active = int(cpp_wdm_settings.Nt_active)
-        tdi_type_int = int(tdi_type)
-        if tdi_type_int == 1:
-            invC_shape = (int(nchannels), int(nchannels), Nf_active, Nt_active)
-        else:
-            invC_shape = (int(nchannels), Nf_active, Nt_active)
-        data_shape = (int(nchannels), Nf_active, Nt_active)
-        d_grid = self._reshape_active_band(data_d, data_shape)
-        c_grid = self._reshape_active_band(invC,   invC_shape)
-        import jax.numpy as jnp
-        common = dict(
-            data_d=jnp.asarray(d_grid), invC=jnp.asarray(c_grid),
-            chunk_t_starts=jnp.asarray(np.asarray(chunk_t_starts)),
-            chunk_keep_lo=jnp.asarray(np.asarray(chunk_keep_lo)),
-            chunk_keep_hi=jnp.asarray(np.asarray(chunk_keep_hi)),
-            chunk_n_global_lo=jnp.asarray(np.asarray(chunk_n_global_lo)),
-            source=source, orbits=cpp_orbits, tdi_config=cpp_tdi_config,
-            wdm_window=jnp.asarray(np.asarray(wdm_window)),
-            Nf=Nf, Nt=Nt, Nt_sub=int(Nt_sub),
-            N_sparse=int(N_sparse),
-            dt=float(dt), T_chunk=float(T_chunk),
-            ind_min_f=ind_min_f, ind_min_t=ind_min_t,
-            Nf_active=Nf_active, Nt_active=Nt_active,
-            tdi_type=tdi_type_int,
-            tukey_alpha=float(tukey_alpha),
-        )
-        out_add = gb_wdm_het_swap_ll_grad_jax(
-            params_add=jnp.asarray(pa), params_rem=jnp.asarray(pr),
-            **common,
-        )
-        out_rem = gb_wdm_het_swap_ll_grad_jax(
-            params_add=jnp.asarray(pr), params_rem=jnp.asarray(pa),
-            **common,
-        )
-        _copy_into(grad_add_out,    out_add["grad_L_add"])
-        _copy_into(grad_remove_out, out_rem["grad_L_add"])
-
-    def gb_wdm_het_hessian(self, *args, **kwargs):
-        """JAX-autograd per-binary Hessian -- standalone signature
-        passthrough (no C++ analog yet). See
-        :func:`gb_wdm_het_hessian_jax` for the arg list.
-        """
-        from .heterodyne_kernels import gb_wdm_het_hessian_jax
-        return gb_wdm_het_hessian_jax(*args, **kwargs)
+for _name in NOT_IN_JAX:
+    setattr(GBComputationGroupWrapJAX, _name, _not_in_jax(_name))
