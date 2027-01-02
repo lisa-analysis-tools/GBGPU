@@ -1,0 +1,57 @@
+# A trial, not for merging: registers, stack and instructions of the GPU kernels, for some ways to hand over the
+# objects and to call the amplitude and phase. Compiles only. Nothing is published.
+name: Trial, registers of the kernels
+on:
+  push:
+    branches: [trial-registers]
+permissions:
+  contents: read
+concurrency:
+  group: trial-registers
+  cancel-in-progress: true
+jobs:
+  compile:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: now, words: now }
+          - { name: pointers, words: pointers }
+          - { name: constant, words: constant }
+          - { name: direct, words: direct }
+          - { name: direct-constant, words: direct constant }
+          - { name: bounds3, words: direct constant bounds=3 }
+          - { name: bounds4, words: direct constant bounds=4 }
+          - { name: raw, words: "" }
+    env:
+      V: "12-4"
+      CUDA: /usr/local/cuda-12.4
+    defaults: { run: { shell: bash } }
+    steps:
+      - name: Compilers
+        run: |
+          dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
+          dnf install -y -q gcc-toolset-13-gcc-c++ cuda-nvcc-$V cuda-cudart-devel-$V cuda-cuobjdump-$V cuda-nvdisasm-$V libcusparse-devel-$V libcublas-devel-$V
+          dnf config-manager --set-enabled powertools; dnf install -y -q lapack-devel
+      - name: Sources
+        run: |
+          git config --global --add safe.directory '*'
+          for r in "GPUBackendTools batch-2" "lisa-analysis-tools batch-2" "GBGPU batch-2"; do
+            set -- $r
+            for i in 1 2 3; do git clone -q --depth 1 -b $2 https://github.com/lisa-analysis-tools/$1.git /src/$1 && break; sleep 20; done
+            echo "$1 $(git -C /src/$1 log -1 --format='%h %s')"
+          done
+          git clone -q --depth 1 -b trial-registers https://github.com/lisa-analysis-tools/GBGPU.git /trial
+      - name: Compile
+        run: |
+          export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$CUDA/bin:$PATH
+          if [ "${{ matrix.name }}" = raw ]; then bash /trial/tools/trial/raw.sh; else bash /trial/tools/trial/compile.sh ${{ matrix.name }} ${{ matrix.words }}; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: registers-${{ matrix.name }}
+          path: /out
